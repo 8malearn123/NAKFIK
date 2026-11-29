@@ -20,6 +20,10 @@ export default {
         kufi: ["Reem Kufi", "Cairo", "sans-serif"],
         // أسماء الضيوف على البطاقات بخط الرقعة كأنها مكتوبة باليد
         ruqaa: ["Aref Ruqaa", "Amiri", "serif"],
+        // عناوين الصفحة الرئيسية: خط الهوية نفسه (Cairo للعربية وInter للأرقام واللاتينية)
+        landing: ["Inter", "Cairo", "sans-serif"],
+        // نماذج شاشات المنصة داخل الصفحة الرئيسية تُعرض بخط الشاشات الداخلية نفسه
+        app: ["Inter", "Cairo", "sans-serif"],
       },
       colors: {
         border: "hsl(var(--border))",
@@ -66,6 +70,14 @@ export default {
         night: {
           DEFAULT: "hsl(var(--night))",
           raised: "hsl(var(--night-raised))",
+        },
+        // ألوان الصفحة الرئيسية: نفس قيم النمط الناعم في الشاشات الداخلية
+        lp: {
+          canvas: "#F6F5F8",
+          ink: "#1C1524",
+          heading: "#24132F",
+          muted: "#6B6573",
+          line: "rgb(36 19 47 / 0.09)",
         },
         "purple-deep": "hsl(var(--purple-deep))",
         "purple-light": "hsl(var(--purple-light))",

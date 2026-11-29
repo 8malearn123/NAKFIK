@@ -48,11 +48,13 @@ export const en = {
   // Navbar
   navbar: {
     brand: "Nakfeek Ticket",
-    home: "Home",
     events: "Events",
     how: "How it works",
     features: "Features",
     pricing: "Pricing",
+    faq: "FAQ",
+    menu: "Menu",
+    closeMenu: "Close menu",
     login: "Login",
     startFree: "Start Free",
     dashboard: "Dashboard",

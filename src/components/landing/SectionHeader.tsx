@@ -1,52 +1,35 @@
 import type { ReactNode } from "react";
-import { motion } from "framer-motion";
 import { cn } from "@/lib/utils";
 
-// رأس موحّد لأقسام الصفحة الرئيسية: العنوان في بداية السطر والوصف في نهايته على الشاشات العريضة،
-// فيمتد كل رأس على عرض الصفحة بدل أن يثقل جهة ويترك الأخرى فارغة، وبنفس المقاسات والمسافات في كل قسم.
-
-// المسافة الرأسية الموحدة لكل قسم
-export const SECTION_SPACING = "py-20 lg:py-28";
+// رأس موحّد لأقسام الصفحة الرئيسية: الضربة الذهبية من الشعار علامةً للعنوان (كما في دليل الهوية)،
+// ثم العنوان فالوصف، بنفس المقاسات والمسافات في كل قسم.
 
 type Props = {
   title: ReactNode;
   lede?: ReactNode;
+  align?: "start" | "center";
   tone?: "light" | "dark";
-  // كلمة واحدة كبيرة بالذهبي (قسم «نكفيك»)
-  display?: boolean;
   className?: string;
 };
 
-const SectionHeader = ({ title, lede, tone = "light", display, className }: Props) => (
-  <motion.div
-    className={cn("mb-12 flex flex-col gap-4 lg:mb-16 lg:flex-row lg:items-end lg:justify-between lg:gap-16", className)}
-    initial={{ opacity: 0, y: 24 }}
-    whileInView={{ opacity: 1, y: 0 }}
-    viewport={{ once: true, margin: "-80px" }}
-    transition={{ duration: 0.6, ease: [0.22, 1, 0.36, 1] }}
-  >
+const SectionHeader = ({ title, lede, align = "start", tone = "light", className }: Props) => (
+  <div className={cn("mb-12 max-w-[42rem] lg:mb-16", align === "center" && "mx-auto text-center", className)}>
+    <span
+      aria-hidden
+      className={cn("mb-6 block h-1.5 w-11 -rotate-[31deg] rounded-full bg-[#CC8E3D]", align === "center" && "mx-auto")}
+    />
     <h2
       className={cn(
-        "min-w-0 font-kufi font-bold",
-        display
-          ? "bg-gradient-to-b from-[#EBC88A] via-[#CC8E3D] to-[#A8702C] bg-clip-text pb-2 text-[clamp(4.5rem,9vw,8.5rem)] leading-none text-transparent"
-          : cn("text-[clamp(2.25rem,4.4vw,3.6rem)] leading-[1.2]", tone === "dark" ? "text-white" : "text-primary"),
+        "text-balance font-landing text-[clamp(2rem,4.2vw,3.25rem)] font-extrabold leading-[1.25]",
+        tone === "dark" ? "text-white" : "text-lp-heading",
       )}
     >
       {title}
     </h2>
     {lede && (
-      <p
-        className={cn(
-          "max-w-md text-lg leading-[1.85] lg:shrink-0",
-          display ? "lg:pb-5" : "lg:pb-2",
-          tone === "dark" ? "text-white/65" : "text-foreground/70",
-        )}
-      >
-        {lede}
-      </p>
+      <p className={cn("mt-4 text-pretty text-lg leading-[1.85]", tone === "dark" ? "text-white/70" : "text-lp-muted")}>{lede}</p>
     )}
-  </motion.div>
+  </div>
 );
 
 export default SectionHeader;

@@ -1,80 +1,61 @@
-import type { CSSProperties } from "react";
 import { Link } from "react-router-dom";
-import { Button } from "@/components/ui/button";
+import { Check } from "lucide-react";
 import { PUBLIC_EVENTS_ENABLED } from "@/lib/phase";
-import LiveInvitation from "./LiveInvitation";
-import { HERO_PHOTO } from "./photos";
+import HeroStage from "./HeroStage";
 import type { InvitationDemo } from "./invitationDemo";
+import { BTN_PRIMARY, BTN_SECONDARY } from "./ui";
+
+// واجهة الصفحة: الوعد في جملة، والطريق في زر، ثم المنتج نفسه يعمل تحتها.
 
 type Props = { demo: InvitationDemo };
 
-// الجملة الإنجليزية أطول من العربية فتحتاج مقاساً أصغر لتبقى في ثلاثة أسطر
-const TITLE_SIZE = {
-  ar: "text-[clamp(2.9rem,6.2vw,5.6rem)]",
-  en: "text-[clamp(2.6rem,4.6vw,4.4rem)]",
+// الجملة الإنجليزية أطول من العربية فتحتاج مقاساً أصغر وسطراً أعرض
+const TITLE = {
+  ar: "max-w-[13ch] text-[clamp(2.6rem,7.4vw,5.25rem)] leading-[1.2]",
+  en: "max-w-[17ch] text-[clamp(2.4rem,6vw,4.5rem)] leading-[1.08]",
 };
-
-// الصورة تتلاشى بقناع شفافية لا بطبقات ملونة فوقها، وكل اتجاه في طبقة مستقلة.
-// no-repeat ضروري: عرض الصورة بكسور البكسل يكرر القناع في آخر نصف بكسل فيظهر خط على الحافة.
-const mask = (gradient: string): CSSProperties => ({
-  maskImage: gradient,
-  WebkitMaskImage: gradient,
-  maskRepeat: "no-repeat",
-  WebkitMaskRepeat: "no-repeat",
-  maskSize: "100% 100%",
-  WebkitMaskSize: "100% 100%",
-});
-const FADE_ENDS = mask("linear-gradient(to bottom, transparent, #000 14%, #000 80%, transparent)");
-
-// صورة القاعة خلف البطاقة، معتّمة قليلاً حتى تبرز البطاقة
-const HeroPhoto = ({ className, sideFade }: { className: string; sideFade?: CSSProperties }) => (
-  <div aria-hidden className={`pointer-events-none ${className}`} style={sideFade}>
-    <div className="absolute inset-0" style={FADE_ENDS}>
-      <img src={HERO_PHOTO} alt="" className="h-full w-full object-cover" />
-      <div className="absolute inset-0 bg-night/40" />
-    </div>
-  </div>
-);
 
 const HeroSection = ({ demo }: Props) => {
   const { hero } = demo.copy;
-  // على الشاشات العريضة تذوب الصورة جهة النص
-  const towardText = mask(`linear-gradient(to ${demo.lang === "ar" ? "right" : "left"}, #000 38%, transparent 96%)`);
 
   return (
-    // يملأ الشاشة الأولى بالضبط على الشاشات العريضة، فتظهر البطاقة وأزرار الرد معاً
-    <section className="relative overflow-hidden pb-20 pt-28 lg:flex lg:min-h-[100svh] lg:items-center lg:pb-6 lg:pt-[5.5rem]">
-      <HeroPhoto className="absolute inset-y-0 end-0 hidden w-[57%] lg:block" sideFade={towardText} />
-      <div className="container relative mx-auto grid items-center gap-16 px-4 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)] lg:gap-10">
-        <div className="max-w-[36rem]">
-          <h1 className={`font-kufi ${TITLE_SIZE[demo.lang]} font-bold leading-[1.12] text-primary`}>
-            {hero.title}
-          </h1>
-          <p className="mt-8 max-w-[33rem] text-lg leading-[1.9] text-foreground/70">{hero.lede}</p>
-          <div className="mt-10 flex flex-wrap items-center gap-x-7 gap-y-4">
-            <Button
-              asChild
-              size="xl"
-              className="rounded-full px-9 shadow-[0_12px_30px_-12px_hsl(271_35%_26%/0.7)] transition-shadow hover:shadow-[0_16px_40px_-12px_hsl(34_58%_52%/0.75)]"
-            >
-              <Link to="/register">{hero.primary}</Link>
-            </Button>
-            {PUBLIC_EVENTS_ENABLED ? (
-              <Link to="/events" className="text-base font-semibold text-primary underline-offset-8 hover:underline">
-                {hero.browse}
-              </Link>
-            ) : (
-              <a href="#how" className="text-base font-semibold text-primary underline-offset-8 hover:underline">
-                {hero.secondary}
-              </a>
-            )}
-          </div>
+    <section className="relative overflow-hidden pb-4 pt-28 sm:pt-32 lg:pt-40">
+      {/* هالة خفيفة بلون الهوية خلف العنوان */}
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-x-0 top-0 h-[46rem] bg-[radial-gradient(60%_55%_at_50%_0%,rgb(73_44_90/0.13),transparent_72%)]"
+      />
+
+      <div className="lp-container relative text-center">
+        <h1 className={`mx-auto text-balance font-landing font-extrabold text-lp-heading ${TITLE[demo.lang]}`}>{hero.title}</h1>
+        <p className="mx-auto mt-6 max-w-[40rem] text-pretty text-lg leading-[1.85] text-lp-muted sm:text-xl sm:leading-[1.8]">
+          {hero.lede}
+        </p>
+
+        <div className="mt-9 flex flex-col items-stretch justify-center gap-3 sm:flex-row sm:items-center">
+          <Link to="/register" className={BTN_PRIMARY}>
+            {hero.primary}
+          </Link>
+          {PUBLIC_EVENTS_ENABLED ? (
+            <Link to="/events" className={BTN_SECONDARY}>
+              {hero.browse}
+            </Link>
+          ) : (
+            <a href="#how" className={BTN_SECONDARY}>
+              {hero.secondary}
+            </a>
+          )}
         </div>
 
-        <div className="relative">
-          <HeroPhoto className="absolute -inset-x-4 -inset-y-10 lg:hidden" />
-          <LiveInvitation demo={demo} />
-        </div>
+        <p className="mt-6 flex items-start justify-center gap-2 text-sm leading-relaxed text-lp-muted">
+          <Check className="mt-1 h-4 w-4 shrink-0 text-[#006962]" aria-hidden />
+          {/* عرض محدود ومحاذاة لبداية السطر: يبقى النص ملاصقاً للعلامة والمجموعة في الوسط حين ينكسر على الجوال */}
+          <span className="max-w-[15.5rem] text-balance text-start sm:max-w-none">{hero.noApp}</span>
+        </p>
+      </div>
+
+      <div className="lp-container relative mt-12 lg:mt-16">
+        <HeroStage demo={demo} />
       </div>
     </section>
   );
