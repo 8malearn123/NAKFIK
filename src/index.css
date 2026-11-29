@@ -242,3 +242,56 @@
     box-shadow: none;
   }
 }
+
+/* ===========================================================
+   الصفحة الرئيسية (.lp على body أثناء عرضها، فتشمل القوائم المنبثقة).
+   نفس خطوط الهوية وألوان النمط الناعم في الشاشات الداخلية
+   (Cairo للعربية وInter للأرقام واللاتينية)، حتى تبدو الصفحة العامة
+   والشاشات الداخلية منتجاً واحداً. خط العناوين يُضبط من font-landing في tailwind.config.ts.
+   =========================================================== */
+.lp {
+  --background: 260 18% 97%;        /* #F6F5F8 */
+  --foreground: 268 26% 11%;        /* #1C1524 */
+  --muted-foreground: 266 6% 42%;   /* #6B6573 */
+  --border: 264 15% 90%;
+}
+.lp,
+.lp .font-cairo,
+.lp [dir="rtl"] {
+  font-family: Inter, Cairo, sans-serif;
+}
+/* أوزان العناوين كما في دليل الهوية: Cairo بوزن 800، وInter (اللاتينية والأرقام) بوزن 700.
+   Inter محمَّل حتى 700 فقط في index.html، فالعناوين المكتوبة بـfont-extrabold تُعرض لاتينيتها بوزن 700. */
+/* تباعد الحروف يفكّ اتصال الحروف العربية، فيُطبَّق على العناوين اللاتينية فقط */
+.lp :is(h1, h2, h3):lang(en) {
+  letter-spacing: -0.02em;
+}
+.lp ::selection {
+  background: #492c5a;
+  color: #fff;
+}
+/* روابط الأقسام تمرّر بنعومة. لا حاجة لإزاحة تحت الشريط العائم: حشوة كل قسم العلوية أطول منه */
+@media (prefers-reduced-motion: no-preference) {
+  html:has(body.lp) {
+    scroll-behavior: smooth;
+  }
+}
+
+/* خط التقدم تحت الخطوة النشطة في قسم «كيف تعمل» */
+@keyframes lp-progress {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+@layer components {
+  .lp-container {
+    @apply mx-auto w-full max-w-[76rem] px-5 sm:px-8;
+  }
+  /* حلقة التركيز الموحدة لعناصر الصفحة الرئيسية */
+  .lp-focus {
+    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#492C5A] focus-visible:ring-offset-2 focus-visible:ring-offset-white;
+  }
+  .lp-focus-dark {
+    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-[#24132F];
+  }
+}

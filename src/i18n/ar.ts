@@ -48,11 +48,13 @@ export const ar = {
   // Navbar
   navbar: {
     brand: "نكفيك تيكت",
-    home: "الرئيسية",
     events: "الفعاليات",
     how: "كيف تعمل",
     features: "المميزات",
     pricing: "الأسعار",
+    faq: "الأسئلة الشائعة",
+    menu: "القائمة",
+    closeMenu: "إغلاق القائمة",
     login: "تسجيل الدخول",
     startFree: "ابدأ مجاناً",
     dashboard: "لوحة التحكم",

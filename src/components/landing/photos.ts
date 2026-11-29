@@ -1,6 +1,6 @@
-import closingHall from "@/assets/landing/closing-hall.webp";
+import chandeliers from "@/assets/landing/hall-chandeliers.webp";
 import featureDoor from "@/assets/landing/feature-door.webp";
-import heroHall from "@/assets/landing/hero-hall.webp";
+import hall from "@/assets/landing/hall-wedding.webp";
 import forum from "@/assets/landing/occasion-forum.webp";
 import graduation from "@/assets/landing/occasion-graduation.webp";
 import milka from "@/assets/landing/occasion-milka.webp";
@@ -10,11 +10,13 @@ import wedding from "@/assets/landing/occasion-wedding.webp";
 // صور حقيقية من Unsplash برخصة Unsplash (استخدام تجاري مجاني بلا إذن مسبق)،
 // مقصوصة ومضغوطة للصفحة. تُستبدل بصور فعاليات نكفيك متى توفرت: نفس اسم الملف يكفي.
 
-// ISKRA Photography — https://unsplash.com/photos/iXTkKQyVqbM
-export const HERO_PHOTO = heroHall;
-
+// خلفية منصة العرض في واجهة الصفحة: ثريات قاعة ليلاً
 // Alessia Cocconi — https://unsplash.com/photos/vf8vmRXy3Jk
-export const CLOSING_PHOTO = closingHall;
+export const STAGE_PHOTO = chandeliers;
+
+// خلفية لوحة الخاتمة: قاعة أفراح
+// ISKRA Photography — https://unsplash.com/photos/iXTkKQyVqbM
+export const CLOSING_PHOTO = hall;
 
 // Franco Debartolo — https://unsplash.com/photos/Glzj5O1g9EA
 export const DOOR_PHOTO = featureDoor;
