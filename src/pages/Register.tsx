@@ -4,22 +4,32 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import BrandLogo from "@/components/brand/BrandLogo";
-import { User, Building2, Mail, Lock, Phone, ArrowLeft, ArrowRight, Calendar, Sparkles } from "lucide-react";
+import { User, Building2, Mail, Lock, Phone, ArrowLeft, ArrowRight, Calendar, Heart, Sparkles } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { useLanguage } from "@/contexts/LanguageContext";
 import type { PlanScope } from "@/hooks/usePlanScope";
 import { PUBLIC_EVENTS_ENABLED } from "@/lib/phase";
+import { normalizePhone } from "@/lib/phone";
 import { getReturnPath } from "@/lib/returnPath";
 
-type AccountType = "attendee" | "organizer" | null;
+// صاحب مناسبة خاصة (زواج، تخرج…) حسابه منظِّم بباقة الدعوات الخاصة، لكن بلا بيانات مؤسسة ولا بنك
+type Kind = "host" | "organizer" | "attendee";
+const KINDS: Kind[] = ["host", "organizer", "attendee"];
 
 const Register = () => {
   const navigate = useNavigate();
   const { t } = useLanguage();
-  const [accountType, setAccountType] = useState<AccountType>(null);
-  // باقة المنظم — المرحلة الأولى: الدعوات الخاصة فقط (تُختار تلقائياً بدون عرض خيارات عامة)
-  const [planScope, setPlanScope] = useState<PlanScope | null>(PUBLIC_EVENTS_ENABLED ? null : "private");
+  // روابط الصفحة الرئيسية تفتح النموذج المناسب مباشرة: /register?as=host
+  const [kind, setKind] = useState<Kind | null>(() => {
+    const as = new URLSearchParams(window.location.search).get("as") as Kind | null;
+    if (!as || !KINDS.includes(as)) return null;
+    return as === "organizer" && !PUBLIC_EVENTS_ENABLED ? "host" : as;
+  });
+  const accountType = kind === "attendee" ? "attendee" : kind ? "organizer" : null;
+  // منظم الفعاليات يختار بين العامة والشاملة؛ صاحب المناسبة باقته الدعوات الخاصة
+  const [eventsScope, setEventsScope] = useState<PlanScope | null>(null);
+  const planScope: PlanScope | null = kind === "host" ? "private" : eventsScope;
   const [loading, setLoading] = useState(false);
   const [formData, setFormData] = useState({
     fullName: "",
@@ -56,14 +66,16 @@ const Register = () => {
       return;
     }
 
-    // رقم الجوال إلزامي لجميع الحسابات
-    if (!formData.phone.trim() || formData.phone.replace(/\D/g, "").length < 9) {
+    // رقم الجوال إلزامي لجميع الحسابات، ويُحفظ بالصيغة الدولية مهما كانت طريقة كتابته
+    const phone = normalizePhone(formData.phone);
+    if (!phone) {
       toast.error(t("pgAuth.register.phoneRequired"));
       return;
     }
 
-    // المنظم: البيانات المالية إلزامية منذ التسجيل — تُستخدم لاحقاً للتسويات تلقائياً
-    if (accountType === "organizer") {
+    // منظم الفعاليات العامة: البيانات المالية إلزامية منذ التسجيل لأنها تُستخدم للتسويات.
+    // صاحب المناسبة الخاصة لا تسويات له، فلا يُطلب منه شيء منها
+    if (kind === "organizer") {
       if (!planScope) {
         toast.error(t("pgAuth.register.planRequired"));
         return;
@@ -105,20 +117,24 @@ const Register = () => {
 
       if (data.user) {
         // Update profile with extra fields
+        // صاحب المناسبة: اسمه هو اسم حسابه، ويغيّره لاحقاً من الإعدادات إن أراد
+        const orgName = kind === "host" ? formData.fullName.trim() : formData.orgName.trim();
         await supabase.from("profiles").update({
-          phone: formData.phone || null,
-          org_name: accountType === "organizer" ? formData.orgName : null,
+          phone,
+          org_name: accountType === "organizer" ? orgName : null,
         }).eq("id", data.user.id);
 
         // Auto-create organization for organizers
-        if (accountType === "organizer" && formData.orgName) {
-          const orgPayload = {
-            name: formData.orgName,
-            owner_id: data.user.id,
-            bank_name: formData.bankName.trim(),
-            iban: formData.iban.replace(/\s/g, "").toUpperCase(),
-            bank_account_holder: formData.accountHolder.trim(),
-          };
+        if (accountType === "organizer" && orgName) {
+          const orgPayload = kind === "host"
+            ? { name: orgName, owner_id: data.user.id, phone }
+            : {
+                name: orgName,
+                owner_id: data.user.id,
+                bank_name: formData.bankName.trim(),
+                iban: formData.iban.replace(/\s/g, "").toUpperCase(),
+                bank_account_holder: formData.accountHolder.trim(),
+              };
           // مع الباقة المختارة — ولو عمود plan_scope غير موجود بعد نحفظ بدونه حتى لا يفشل التسجيل
           const { error: orgErr } = await supabase.from("organizations").insert({
             ...orgPayload,
@@ -190,46 +206,44 @@ const Register = () => {
           </div>
 
           {/* Account type selection */}
-          {!accountType ? (
+          {!kind ? (
             <div className="space-y-3">
               <p className="mb-4 font-semibold text-foreground">{t("pgAuth.register.chooseType")}</p>
-              <button
-                type="button"
-                onClick={() => setAccountType("attendee")}
-                className="flex w-full items-center gap-4 rounded-xl border border-border bg-card p-4 text-start transition-colors hover:border-primary/40 hover:bg-secondary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <span className="grid h-10 w-10 flex-none place-items-center rounded-[10px] bg-secondary text-primary">
-                  <User className="h-5 w-5" />
-                </span>
-                <div>
-                  <h3 className="font-bold text-foreground">{t("pgAuth.register.attendeeTitle")}</h3>
-                  <p className="text-sm text-muted-foreground">{t("pgAuth.register.attendeeDesc")}</p>
-                </div>
-              </button>
-              <button
-                type="button"
-                onClick={() => setAccountType("organizer")}
-                className="flex w-full items-center gap-4 rounded-xl border border-border bg-card p-4 text-start transition-colors hover:border-primary/40 hover:bg-secondary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <span className="grid h-10 w-10 flex-none place-items-center rounded-[10px] bg-secondary text-primary">
-                  <Building2 className="h-5 w-5" />
-                </span>
-                <div>
-                  <h3 className="font-bold text-foreground">{t("pgAuth.register.organizerTitle")}</h3>
-                  <p className="text-sm text-muted-foreground">{t("pgAuth.register.organizerDesc")}</p>
-                </div>
-              </button>
+              {([
+                { key: "host" as Kind, Icon: Heart, title: t("pgAuth.register.hostTitle"), desc: t("pgAuth.register.hostDesc"), show: true },
+                { key: "organizer" as Kind, Icon: Building2, title: t("pgAuth.register.organizerTitle"), desc: t("pgAuth.register.organizerDesc"), show: PUBLIC_EVENTS_ENABLED },
+                { key: "attendee" as Kind, Icon: User, title: t("pgAuth.register.attendeeTitle"), desc: t("pgAuth.register.attendeeDesc"), show: true },
+              ]).filter((o) => o.show).map((o) => (
+                <button
+                  key={o.key}
+                  type="button"
+                  onClick={() => setKind(o.key)}
+                  className="flex w-full items-center gap-4 rounded-xl border border-border bg-card p-4 text-start transition-colors hover:border-primary/40 hover:bg-secondary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <span className="grid h-10 w-10 flex-none place-items-center rounded-[10px] bg-secondary text-primary">
+                    <o.Icon className="h-5 w-5" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block font-bold text-foreground">{o.title}</span>
+                    <span className="block text-sm text-muted-foreground">{o.desc}</span>
+                  </span>
+                </button>
+              ))}
             </div>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-4">
               <button
                 type="button"
-                onClick={() => setAccountType(null)}
+                onClick={() => setKind(null)}
                 className="mb-2 flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
               >
                 <ArrowLeft className="h-4 w-4 rtl:rotate-180" />
                 {t("pgAuth.register.changeType")}
               </button>
+
+              {kind === "host" && (
+                <p className="rounded-xl bg-secondary/60 px-4 py-3 text-sm leading-6 text-primary">{t("pgAuth.register.hostHint")}</p>
+              )}
 
               <div className="space-y-2">
                 <Label htmlFor="fullName">{t("pgAuth.register.fullName")}</Label>
@@ -239,7 +253,7 @@ const Register = () => {
                 </div>
               </div>
 
-              {accountType === "organizer" && (
+              {kind === "organizer" && (
                 <div className="space-y-2">
                   <Label htmlFor="orgName">{t("pgAuth.register.orgName")}</Label>
                   <div className="relative">
@@ -261,27 +275,26 @@ const Register = () => {
                 <Label htmlFor="phone">{t("pgAuth.register.phone")}</Label>
                 <div className="relative">
                   <Phone className="absolute end-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                  <Input id="phone" name="phone" type="tel" placeholder="+966 5X XXX XXXX" value={formData.phone} onChange={handleChange} className="pe-10 rtl:ps-10" dir="ltr" required />
+                  <Input id="phone" name="phone" type="tel" inputMode="tel" placeholder="05XXXXXXXX" value={formData.phone} onChange={handleChange} className="pe-10 rtl:ps-10" dir="ltr" required />
                 </div>
               </div>
 
-              {/* اختيار الباقة — المرحلة الأولى تعرض باقة الدعوات الخاصة فقط بلا خيارات */}
-              {accountType === "organizer" && PUBLIC_EVENTS_ENABLED && (
+              {/* اختيار الباقة لمنظم الفعاليات: عامة فقط، أو عامة مع الدعوات الخاصة */}
+              {kind === "organizer" && (
                 <div className="space-y-2">
                   <div>
                     <p className="font-bold text-sm">{t("pgAuth.register.planSectionTitle")} *</p>
                     <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{t("pgAuth.register.planSectionDesc")}</p>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {([
-                      { key: "private" as PlanScope, Icon: Mail, title: t("pgAuth.register.planPrivateTitle"), desc: t("pgAuth.register.planPrivateDesc") },
                       { key: "public" as PlanScope, Icon: Calendar, title: t("pgAuth.register.planPublicTitle"), desc: t("pgAuth.register.planPublicDesc") },
                       { key: "both" as PlanScope, Icon: Sparkles, title: t("pgAuth.register.planBothTitle"), desc: t("pgAuth.register.planBothDesc") },
                     ]).map((p) => (
                       <button
                         key={p.key}
                         type="button"
-                        onClick={() => setPlanScope(p.key)}
+                        onClick={() => setEventsScope(p.key)}
                         className={`rounded-xl border p-3 text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                           planScope === p.key
                             ? "border-primary bg-secondary"
@@ -297,8 +310,8 @@ const Register = () => {
                 </div>
               )}
 
-              {/* البيانات المالية — إلزامية لحساب المنظم منذ التسجيل */}
-              {accountType === "organizer" && (
+              {/* البيانات المالية — إلزامية لمنظم الفعاليات العامة منذ التسجيل */}
+              {kind === "organizer" && (
                 <div className="space-y-4 rounded-xl bg-muted/60 p-4">
                   <div>
                     <p className="text-sm font-bold">{t("pgAuth.register.bankSectionTitle")} *</p>
@@ -337,7 +350,7 @@ const Register = () => {
 
               <Button type="submit" className="w-full" size="lg" disabled={loading}>
                 {loading ? t("pgAuth.register.submitting") :
-                 accountType === "organizer" ? t("pgAuth.register.submitOrganizer") : t("pgAuth.register.submit")}
+                 kind === "organizer" ? t("pgAuth.register.submitOrganizer") : t("pgAuth.register.submit")}
               </Button>
 
               <p className="text-center text-xs text-muted-foreground">

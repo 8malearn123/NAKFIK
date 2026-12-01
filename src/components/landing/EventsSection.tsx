@@ -85,7 +85,7 @@ const EventsSection = ({ demo }: Props) => {
             <Link to="/events" className={BTN_PRIMARY}>
               {events.browse}
             </Link>
-            <Link to="/register" className={BTN_SECONDARY}>
+            <Link to="/register?as=organizer" className={BTN_SECONDARY}>
               {events.create}
             </Link>
           </div>

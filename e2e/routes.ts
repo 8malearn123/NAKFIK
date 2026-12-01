@@ -54,6 +54,9 @@ export const PROTECTED_ROUTES: RouteEntry[] = [
   { path: "/dashboard/services", name: "سوق الخدمات" },
   { path: "/dashboard/discounts", name: "خصومات الشركاء" },
   { path: "/dashboard/invitations", name: "الدعوات الخاصة" },
+  { path: "/dashboard/invitations/new", name: "مناسبة جديدة" },
+  { path: "/dashboard/invitations/test-id", name: "صفحة المناسبة" },
+  { path: "/dashboard/invitations/test-id/edit", name: "تعديل المناسبة" },
   { path: "/dashboard/guest-lists", name: "قوائم الضيوف" },
   { path: "/dashboard/certificates", name: "تصاميم الشهادات" },
   // لوحة الأدمن

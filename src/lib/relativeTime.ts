@@ -1,5 +1,6 @@
 // تنسيق وقت النشاط بصيغة قريبة من المستخدم:
 // "منذ لحظات"، "منذ 5 دقائق"، "اليوم الساعة 3:30 م"، "أمس الساعة ..."، أو التاريخ.
+import { formatDate, formatTime } from "@/lib/format";
 
 const sameDay = (a: Date, b: Date) =>
   a.getFullYear() === b.getFullYear() &&
@@ -27,7 +28,8 @@ export const formatRelativeTime = (date: Date, now: Date = new Date()): string =
   if (diffMin < 1) return "منذ لحظات";
   if (diffMin < 60) return minutesLabel(diffMin);
 
-  const time = date.toLocaleTimeString("ar-SA", { hour: "numeric", minute: "2-digit" });
+  // من format.ts حتى تبقى الأرقام غربية والتقويم ميلادياً كبقية الشاشات
+  const time = formatTime(date);
   if (sameDay(date, now)) {
     const diffH = Math.floor(diffMin / 60);
     if (diffH <= 5) return hoursLabel(diffH);
@@ -38,5 +40,5 @@ export const formatRelativeTime = (date: Date, now: Date = new Date()): string =
   yesterday.setDate(now.getDate() - 1);
   if (sameDay(date, yesterday)) return `أمس الساعة ${time}`;
 
-  return date.toLocaleDateString("ar-SA", { month: "long", day: "numeric" }) + ` الساعة ${time}`;
+  return `${formatDate(date, false)} الساعة ${time}`;
 };

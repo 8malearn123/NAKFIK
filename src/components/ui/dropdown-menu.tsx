@@ -5,9 +5,15 @@ import { Check, ChevronRight, Circle } from "lucide-react";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { cn } from "@/lib/utils";
 
-const DropdownMenu = ({ dir, ...props }: React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Root>) => {
+/**
+ * القوائم غير حاجبة افتراضياً (modal={false}).
+ * القائمة الحاجبة في Radix تقفل نقرات الصفحة وهي مفتوحة، وإن فُتحت منها نافذة ثم أُغلقت
+ * قبل أن تنتهي حركة إغلاق القائمة (نقرة مزدوجة على البند مثلاً) بقي القفل على الصفحة كلها
+ * حتى إعادة التحميل. غير الحاجبة لا تقفل شيئاً، والنقر خارجها يغلقها ويصل إلى ما نُقر عليه.
+ */
+const DropdownMenu = ({ dir, modal = false, ...props }: React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Root>) => {
   const { dir: appDir } = useLanguage();
-  return <DropdownMenuPrimitive.Root dir={dir ?? appDir} {...props} />;
+  return <DropdownMenuPrimitive.Root dir={dir ?? appDir} modal={modal} {...props} />;
 };
 
 const DropdownMenuTrigger = DropdownMenuPrimitive.Trigger;

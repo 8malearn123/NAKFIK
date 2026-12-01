@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Calendar, Clock, AlertTriangle, Sparkles } from "lucide-react";
+import { Calendar, Clock, AlertTriangle, RefreshCw, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
 import { useEffectiveUser } from "@/hooks/useEffectiveUser";
 import { usePlanScope } from "@/hooks/usePlanScope";
+import { describeError } from "@/lib/errors";
 import { daysLeftLabel, formatDate, formatNumber } from "@/lib/format";
 
 interface SubRow {
@@ -23,6 +24,13 @@ interface PlanRow {
   validity_months: number;
 }
 
+interface SubscriptionUsageCardProps {
+  // في صفحة الاشتراك نفسها الأزرار تنزل إلى قسم الباقات بدل رابط يعيد فتح الصفحة ذاتها
+  onShowPlans?: () => void;
+}
+
+const PLANS_PATH = "/dashboard/subscription#plans";
+
 // عدد الفعاليات المتبقية بصياغة عربية صحيحة
 const remainingLabel = (n: number, canPublic: boolean) => {
   if (n === 1) return canPublic ? "فعالية واحدة متبقية" : "مناسبة واحدة متبقية";
@@ -31,40 +39,78 @@ const remainingLabel = (n: number, canPublic: boolean) => {
   return `${formatNumber(n)} ${canPublic ? "فعالية" : "مناسبة"} متبقية`;
 };
 
-const SubscriptionUsageCard = () => {
+const SubscriptionUsageCard = ({ onShowPlans }: SubscriptionUsageCardProps) => {
   const { canPublic } = usePlanScope();
   const { effectiveUserId } = useEffectiveUser();
   const [sub, setSub] = useState<SubRow | null>(null);
   const [plan, setPlan] = useState<PlanRow | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [state, setState] = useState<"loading" | "ready" | "error">("loading");
 
-  useEffect(() => {
+  const load = useCallback(async () => {
     if (!effectiveUserId) return;
-    (async () => {
-      setLoading(true);
-      const { data: subData } = await supabase
-        .from("account_subscriptions")
-        .select("id, status, events_quota, events_used, expires_at, current_period_end, plan_id")
-        .eq("account_id", effectiveUserId)
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
+    setState("loading");
+    // الاشتراك الملغى ليس باقة الحساب، فلا يُعرض كأنه فعّال
+    const { data: subData, error } = await supabase
+      .from("account_subscriptions")
+      .select("id, status, events_quota, events_used, expires_at, current_period_end, plan_id")
+      .eq("account_id", effectiveUserId)
+      .neq("status", "cancelled")
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) {
+      describeError(error);
+      setState("error");
+      return;
+    }
 
-      if (subData) {
-        setSub(subData as SubRow);
-        const { data: planData } = await supabase
-          .from("subscription_plans")
-          .select("name_ar, max_events, validity_months")
-          .eq("id", subData.plan_id)
-          .maybeSingle();
-        setPlan(planData as PlanRow | null);
-      }
-      setLoading(false);
-    })();
+    setSub((subData as SubRow | null) ?? null);
+    setPlan(null);
+    if (subData) {
+      const { data: planData } = await supabase
+        .from("subscription_plans")
+        .select("name_ar, max_events, validity_months")
+        .eq("id", subData.plan_id)
+        .maybeSingle();
+      setPlan(planData as PlanRow | null);
+    }
+    setState("ready");
   }, [effectiveUserId]);
 
-  if (loading) {
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  // زر الانتقال إلى الباقات: تمرير داخل صفحة الاشتراك، ورابط إليها من أي صفحة أخرى
+  const plansButton = (label: string, variant: "default" | "outline", className: string) =>
+    onShowPlans ? (
+      <Button size="sm" variant={variant} className={className} onClick={onShowPlans}>{label}</Button>
+    ) : (
+      <Button asChild size="sm" variant={variant} className={className}>
+        <Link to={PLANS_PATH}>{label}</Link>
+      </Button>
+    );
+
+  if (state === "loading") {
     return <div className="h-40 animate-pulse rounded-2xl bg-card shadow-soft" />;
+  }
+
+  // تعذّر التحميل لا يُعرض على أنه «لا يوجد اشتراك»
+  if (state === "error") {
+    return (
+      <div className="flex flex-wrap items-center gap-3 rounded-2xl bg-card p-6 shadow-soft" role="alert">
+        <span className="grid h-9 w-9 flex-none place-items-center rounded-[10px] bg-[#FBECEA] text-[#B42F24]">
+          <AlertTriangle className="h-[18px] w-[18px]" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h3 className="text-[15px] font-bold leading-6">تعذّر تحميل بيانات باقتك</h3>
+          <p className="text-[13px] leading-5 text-muted-foreground">تحقق من اتصالك بالإنترنت ثم حاول مرة أخرى.</p>
+        </div>
+        <Button size="sm" variant="outline" className="h-10 w-full sm:h-9 sm:w-auto" onClick={load}>
+          <RefreshCw className="h-4 w-4" /> إعادة المحاولة
+        </Button>
+      </div>
+    );
   }
 
   if (!sub) {
@@ -77,9 +123,7 @@ const SubscriptionUsageCard = () => {
           <h3 className="text-[15px] font-bold leading-6">لا يوجد اشتراك نشط</h3>
           <p className="text-[13px] leading-5 text-muted-foreground">اشترك في باقة لتتمكن من إنشاء {canPublic ? "فعاليات" : "مناسبات"}</p>
         </div>
-        <Button asChild size="sm" className="w-full sm:w-auto">
-          <Link to="/dashboard/subscription">عرض الباقات</Link>
-        </Button>
+        {plansButton("عرض الباقات", "default", "h-10 w-full sm:h-9 sm:w-auto")}
       </div>
     );
   }
@@ -108,12 +152,10 @@ const SubscriptionUsageCard = () => {
         <div className="min-w-0 flex-1">
           <h3 className="truncate text-[15px] font-bold leading-6">{plan?.name_ar || "باقتك"}</h3>
           <p className="text-[13px] leading-5 text-muted-foreground">
-            {isExpired ? "انتهت الصلاحية" : `${remainingLabel(remaining, canPublic)} من ${formatNumber(quota)}`}
+            {isExpired ? "انتهت الصلاحية" : quota > 0 ? `${remainingLabel(remaining, canPublic)} من ${formatNumber(quota)}` : canPublic ? "فعاليات غير محدودة" : "مناسبات غير محدودة"}
           </p>
         </div>
-        <Button asChild size="sm" variant={warning ? "default" : "outline"} className="flex-none">
-          <Link to="/dashboard/subscription">{warning ? "ترقية" : "إدارة"}</Link>
-        </Button>
+        {plansButton(warning ? "ترقية" : onShowPlans ? "تغيير الباقة" : "إدارة", warning ? "default" : "outline", "h-10 flex-none sm:h-9")}
       </div>
 
       <div className="mt-5 space-y-3">

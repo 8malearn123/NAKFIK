@@ -1,10 +1,13 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { motion } from "framer-motion";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { translateContent } from "@/lib/contentTranslations";
+import { describeError } from "@/lib/errors";
+import { formatDateTime } from "@/lib/format";
+import ErrorState from "@/components/app/ErrorState";
 import { Button } from "@/components/ui/button";
 import { DEMO_EVENT, DEMO_TICKET, decodeDemoGift } from "@/lib/giftDemo";
 import { Gift, Calendar, MapPin, Ticket as TicketIcon, Loader2, CheckCircle2, XCircle, Info } from "lucide-react";
@@ -24,6 +27,9 @@ interface GiftInfo {
   ticket_name_en: string | null;
 }
 
+// أسباب الرفض التي ترجعها دالة الاستلام ولها نص في القاموس
+const CLAIM_ERRORS = ["already_claimed", "cancelled", "own_gift", "already_registered", "not_found", "unauthorized"];
+
 // demo: رابط تجريبي (/demo/gift/...) يحمل بيانات الهدية بدون قاعدة بيانات
 const GiftClaim = ({ demo = false }: { demo?: boolean }) => {
   const { token } = useParams<{ token: string }>();
@@ -32,7 +38,7 @@ const GiftClaim = ({ demo = false }: { demo?: boolean }) => {
   const navigate = useNavigate();
 
   const [gift, setGift] = useState<GiftInfo | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [claiming, setClaiming] = useState(false);
   const [claimed, setClaimed] = useState(false);
   const [claimError, setClaimError] = useState<string | null>(null);
@@ -41,33 +47,40 @@ const GiftClaim = ({ demo = false }: { demo?: boolean }) => {
     document.title = `${t("pgGift.title")} | نكفيك`;
   }, [t]);
 
-  useEffect(() => {
-    const load = async () => {
-      if (!token) { setLoading(false); return; }
-      if (demo) {
-        const d = decodeDemoGift(token);
-        setGift(d && {
-          status: "pending",
-          recipient_name: d.recipientName,
-          buyer_name: d.buyerName,
-          message: d.message || null,
-          event_id: DEMO_EVENT.id,
-          event_title_ar: DEMO_EVENT.title_ar,
-          event_title_en: DEMO_EVENT.title_en,
-          event_start: DEMO_EVENT.start_date,
-          venue_name: DEMO_EVENT.venue_name,
-          ticket_name_ar: DEMO_TICKET.name_ar,
-          ticket_name_en: DEMO_TICKET.name_en,
-        });
-        setLoading(false);
-        return;
-      }
-      const { data } = await supabase.rpc("get_ticket_gift", { _token: token });
-      setGift((data?.[0] as GiftInfo) || null);
-      setLoading(false);
-    };
-    load();
+  const load = useCallback(async () => {
+    if (!token) { setStatus("ready"); return; }
+    if (demo) {
+      const d = decodeDemoGift(token);
+      setGift(d && {
+        status: "pending",
+        recipient_name: d.recipientName,
+        buyer_name: d.buyerName,
+        message: d.message || null,
+        event_id: DEMO_EVENT.id,
+        event_title_ar: DEMO_EVENT.title_ar,
+        event_title_en: DEMO_EVENT.title_en,
+        event_start: DEMO_EVENT.start_date,
+        venue_name: DEMO_EVENT.venue_name,
+        ticket_name_ar: DEMO_TICKET.name_ar,
+        ticket_name_en: DEMO_TICKET.name_en,
+      });
+      setStatus("ready");
+      return;
+    }
+    setStatus("loading");
+    const { data, error } = await supabase.rpc("get_ticket_gift", { _token: token });
+    // انقطاع الشبكة ليس رابطاً منتهياً: نعرض إعادة المحاولة
+    if (error) {
+      setStatus("error");
+      return;
+    }
+    setGift((data?.[0] as GiftInfo) || null);
+    setStatus("ready");
   }, [demo, token]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
 
   const claim = async () => {
     if (!token) return;
@@ -82,15 +95,28 @@ const GiftClaim = ({ demo = false }: { demo?: boolean }) => {
     const result = data as { status?: string; error?: string } | null;
     if (!error && (result?.status === "claimed" || result?.error === "already_yours")) {
       setClaimed(true);
+    } else if (error) {
+      setClaimError(describeError(error, t("pgGift.errors.unknown")));
     } else {
-      setClaimError(t(`pgGift.errors.${result?.error || "unknown"}`));
+      const reason = result?.error && CLAIM_ERRORS.includes(result.error) ? result.error : "unknown";
+      setClaimError(t(`pgGift.errors.${reason}`));
     }
   };
 
-  if (loading || (authLoading && !demo)) {
+  if (status === "loading" || (authLoading && !demo)) {
     return (
       <div className="min-h-screen bg-muted/30 flex items-center justify-center font-cairo">
         <div className="w-10 h-10 border-4 border-primary/30 border-t-primary rounded-full animate-spin" />
+      </div>
+    );
+  }
+
+  if (status === "error") {
+    return (
+      <div dir={dir} className="min-h-screen bg-muted/30 font-cairo flex items-center justify-center p-4">
+        <div className="w-full max-w-md rounded-3xl border bg-card shadow-lg">
+          <ErrorState title={t("pgGift.loadFailed")} description={t("common.loadErrorDesc")} onRetry={load} />
+        </div>
       </div>
     );
   }
@@ -145,7 +171,7 @@ const GiftClaim = ({ demo = false }: { demo?: boolean }) => {
             <p className="font-bold text-foreground">{eventTitle}</p>
             <p className="text-muted-foreground flex items-center gap-1.5 text-xs">
               <Calendar className="w-3.5 h-3.5" />
-              {new Date(gift.event_start).toLocaleString(lang === "ar" ? "ar-SA" : "en-US", { dateStyle: "medium", timeStyle: "short" })}
+              {formatDateTime(gift.event_start, lang)}
             </p>
             {gift.venue_name && (
               <p className="text-muted-foreground flex items-center gap-1.5 text-xs">
@@ -171,9 +197,21 @@ const GiftClaim = ({ demo = false }: { demo?: boolean }) => {
               )}
             </div>
           ) : alreadyClaimed || gift.status === "cancelled" ? (
-            <p className="text-sm text-center text-muted-foreground border-t pt-4">
-              {t(alreadyClaimed ? "pgGift.errors.already_claimed" : "pgGift.errors.cancelled")}
-            </p>
+            // الحالة النهائية لها مخرج: تذاكر صاحب الحساب، أو الرئيسية للزائر
+            <div className="space-y-3 border-t pt-4 text-center">
+              <p className="text-sm text-muted-foreground">
+                {t(alreadyClaimed ? "pgGift.errors.already_claimed" : "pgGift.errors.cancelled")}
+              </p>
+              {user ? (
+                <Button className="rounded-full w-full" asChild>
+                  <Link to="/my-tickets">{t("pgGift.goToTickets")}</Link>
+                </Button>
+              ) : (
+                <Button variant="outline" className="rounded-full w-full" asChild>
+                  <Link to="/">{t("pgGift.home")}</Link>
+                </Button>
+              )}
+            </div>
           ) : !user && !demo ? (
             <div className="space-y-2 border-t pt-4">
               <p className="text-xs text-muted-foreground text-center leading-relaxed">{t("pgGift.signupFirst")}</p>
@@ -187,10 +225,10 @@ const GiftClaim = ({ demo = false }: { demo?: boolean }) => {
           ) : (
             <div className="space-y-2 border-t pt-4">
               <Button className="rounded-full w-full" size="lg" disabled={claiming} onClick={claim}>
-                {claiming ? <Loader2 className="w-4 h-4 animate-spin" /> : <Gift className="w-4 h-4 ml-1" />}
+                {claiming ? <Loader2 className="animate-spin" /> : <Gift />}
                 {t("pgGift.claim")}
               </Button>
-              {claimError && <p className="text-xs text-destructive text-center leading-relaxed">{claimError}</p>}
+              {claimError && <p role="alert" className="text-xs text-destructive text-center leading-relaxed">{claimError}</p>}
             </div>
           )}
         </div>

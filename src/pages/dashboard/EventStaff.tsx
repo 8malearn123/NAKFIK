@@ -1,19 +1,22 @@
-// فريق الفعالية: الراعي الأساسي يضيف موظفيه بالبريد ويحدد دور كل واحد —
-// كل دور له صلاحيات محددة ولا يحصل الموظف على أكثر من المطلوب لدوره.
-import { useEffect, useRef, useState } from "react";
-import { useParams, Link } from "react-router-dom";
-import DashboardLayout from "@/components/dashboard/DashboardLayout";
+// فريق الفعالية: المنظم يضيف موظفيه بالبريد ويحدد دور كل واحد في هذه الفعالية.
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import { toast } from "sonner";
+import { AlertTriangle, BarChart3, Check, ClipboardList, Copy, Loader2, Plus, ScanLine, ShieldCheck, Trash2, Users } from "lucide-react";
+import { confirmAction } from "@/components/app/ConfirmDialog";
 import EmptyState from "@/components/app/EmptyState";
-import PageHeader from "@/components/app/PageHeader";
 import Panel from "@/components/app/Panel";
+import EventPageShell from "@/components/event-pages/EventPageShell";
+import { FEATURE_UNAVAILABLE, copyText, findUserIdByEmail, isMissingFeature, untyped } from "@/components/event-pages/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useAuth } from "@/contexts/AuthContext";
+import { useEventPage } from "@/hooks/useEventPage";
 import { supabase } from "@/integrations/supabase/client";
+import { describeError } from "@/lib/errors";
 import { formatNumber } from "@/lib/format";
-import { toast } from "sonner";
-import { AlertTriangle, ArrowRight, Check, Plus, Users, Trash2, ShieldCheck, ScanLine, ClipboardList, BarChart3 } from "lucide-react";
 
 interface StaffRow {
   id: string;
@@ -23,35 +26,36 @@ interface StaffRow {
   profile?: { full_name: string | null; email: string | null };
 }
 
-// الأدوار وصلاحياتها — محددة وواضحة، بلا صلاحيات زائدة
-const ROLES: Record<string, { label: string; Icon: typeof Users; desc: string; perms: string[] }> = {
+// الأدوار ومهام كل دور
+const ROLES: Record<string, { label: string; Icon: typeof Users; desc: string; duties: string[] }> = {
   manager: {
     label: "مدير الفعالية",
     Icon: ShieldCheck,
-    desc: "إدارة كاملة لهذه الفعالية فقط",
-    perms: ["إدارة الأيام والبوابات", "تسجيل الدخول والمسح", "قوائم الحضور", "التقارير"],
+    desc: "يشرف على هذه الفعالية كلها",
+    duties: ["إدارة الأيام والبوابات", "تسجيل الدخول والمسح", "قوائم الحضور", "التقارير"],
   },
   checkin: {
     label: "موظف تسجيل دخول",
     Icon: ScanLine,
-    desc: "المسح عند البوابة المعيّنة له فقط",
-    perms: ["مسح التذاكر والدعوات عند بوابته"],
+    desc: "يقف عند بوابة ويسجّل الداخلين",
+    duties: ["مسح التذاكر والدعوات عند البوابة"],
   },
   attendance: {
     label: "مشرف حضور",
     Icon: ClipboardList,
-    desc: "متابعة قوائم الحضور فقط",
-    perms: ["عرض قوائم الدخول والخروج ومدة البقاء"],
+    desc: "يتابع من حضر ومن لم يحضر",
+    duties: ["قوائم الدخول والخروج ومدة البقاء"],
   },
   reports: {
     label: "محلل تقارير",
     Icon: BarChart3,
-    desc: "الاطلاع على تقارير الفعالية فقط",
-    perms: ["عرض إحصائيات وتقارير الفعالية"],
+    desc: "يتابع أرقام الفعالية",
+    duties: ["إحصائيات الفعالية وتقاريرها"],
   },
 };
 
-const SQL_HINT = "شغّل ملف nakfik_invitation_v2.sql في Supabase لتفعيل فريق الفعالية";
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const ALREADY_ADDED = "هذا الموظف مضاف مسبقاً إلى فريق الفعالية";
 
 // العدد مع معدوده بالصيغة الصحيحة: عضو واحد، عضوان، 3 أعضاء، 11 عضواً، 100 عضو
 const memberCount = (n: number) => {
@@ -65,201 +69,297 @@ const memberCount = (n: number) => {
 
 const EventStaff = () => {
   const { eventId } = useParams<{ eventId: string }>();
-  const [eventTitle, setEventTitle] = useState("");
+  const { user } = useAuth();
+  const page = useEventPage(eventId);
+  const ownedId = page.event?.id;
   const [staff, setStaff] = useState<StaffRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
   const [email, setEmail] = useState("");
   const [role, setRole] = useState("checkin");
   const [adding, setAdding] = useState(false);
-  const [tableMissing, setTableMissing] = useState(false);
+  const [emailError, setEmailError] = useState<string | null>(null);
+  // بريد لم نجد له حساباً في نكفيك: نشرح تحته ما المطلوب
+  const [noAccountFor, setNoAccountFor] = useState<string | null>(null);
   const emailRef = useRef<HTMLInputElement>(null);
+  // حارس فوري ضد إضافة الموظف مرتين بضغطتين متتاليتين
+  const addRunning = useRef(false);
 
-  const load = async () => {
-    if (!eventId) return;
-    const [{ data: ev }, res] = await Promise.all([
-      supabase.from("events").select("title_ar").eq("id", eventId).maybeSingle(),
-      (supabase as any).from("event_staff").select("*").eq("event_id", eventId).order("created_at"),
-    ]);
-    setEventTitle(ev?.title_ar || "");
+  const load = useCallback(async () => {
+    if (!ownedId) return;
+    const res = await untyped("event_staff").select("*").eq("event_id", ownedId).order("created_at");
     if (res.error) {
-      setTableMissing(true);
+      describeError(res.error);
+      if (isMissingFeature(res.error)) setUnavailable(true);
+      else setLoadError(true);
       setLoading(false);
       return;
     }
-    const rows = (res.data || []) as StaffRow[];
-    // جلب أسماء وبريد الموظفين
+    const rows = (res.data ?? []) as unknown as StaffRow[];
     if (rows.length) {
-      const { data: profs } = await supabase
-        .from("profiles")
-        .select("id, full_name, email")
-        .in("id", rows.map((r) => r.user_id));
-      rows.forEach((r) => {
-        const p = (profs || []).find((x: any) => x.id === r.user_id);
-        r.profile = p ? { full_name: p.full_name, email: (p as any).email } : undefined;
-      });
+      const { data: profiles } = await supabase.from("profiles").select("id, full_name, email").in("id", rows.map((r) => r.user_id));
+      for (const row of rows) {
+        const profile = (profiles ?? []).find((p) => p.id === row.user_id);
+        row.profile = profile ? { full_name: profile.full_name, email: profile.email } : undefined;
+      }
     }
     setStaff(rows);
+    setUnavailable(false);
+    setLoadError(false);
     setLoading(false);
-  };
+  }, [ownedId]);
 
   useEffect(() => {
-    load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [eventId]);
+    if (ownedId) load();
+  }, [ownedId, load]);
 
-  const addStaff = async () => {
-    if (!eventId || !email.trim()) return toast.error("أدخل بريد الموظف");
+  const nameOf = (s: StaffRow) => s.profile?.full_name?.trim() || s.profile?.email || "موظف";
+
+  const addStaff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const value = email.trim();
+    if (!ownedId || !user || addRunning.current || unavailable) return;
+    setNoAccountFor(null);
+    if (!EMAIL_RE.test(value)) {
+      setEmailError("اكتب بريد الموظف كاملاً، مثل name@example.com");
+      emailRef.current?.focus();
+      return;
+    }
+    if (staff.some((s) => s.profile?.email?.toLowerCase() === value.toLowerCase())) {
+      setEmailError(ALREADY_ADDED);
+      return;
+    }
+    setEmailError(null);
+    addRunning.current = true;
     setAdding(true);
-    // البحث عن المستخدم بالبريد عبر دالة آمنة
-    const { data: uid, error: findErr } = await (supabase as any).rpc("find_user_id_by_email", { p_email: email.trim() });
-    if (findErr) {
+    const { id: userId, error: findError } = await findUserIdByEmail(value);
+    if (findError) {
+      addRunning.current = false;
       setAdding(false);
-      return toast.error(findErr.message.includes("function") ? SQL_HINT : "تعذّر البحث عن المستخدم");
+      toast.error(isMissingFeature(findError) ? FEATURE_UNAVAILABLE : describeError(findError, "تعذّر البحث عن حساب الموظف. حاول مرة أخرى"));
+      return;
     }
-    if (!uid) {
+    if (!userId) {
+      addRunning.current = false;
       setAdding(false);
-      return toast.error("لا يوجد حساب مسجل بهذا البريد — اطلب من الموظف إنشاء حساب أولاً");
+      setNoAccountFor(value);
+      return;
     }
-    const { data: me } = await supabase.auth.getUser();
-    const { error } = await (supabase as any).from("event_staff").insert({
-      event_id: eventId,
-      user_id: uid,
-      role,
-      created_by: me.user?.id,
-    });
+    if (staff.some((s) => s.user_id === userId)) {
+      addRunning.current = false;
+      setAdding(false);
+      setEmailError(ALREADY_ADDED);
+      return;
+    }
+    const { error } = await untyped("event_staff").insert({ event_id: ownedId, user_id: userId, role, created_by: user.id } as never);
+    addRunning.current = false;
     setAdding(false);
     if (error) {
-      if (error.message.includes("duplicate")) return toast.error("هذا الموظف مضاف مسبقاً لهذه الفعالية");
-      return toast.error(error.message.includes("event_staff") ? SQL_HINT : "تعذّرت الإضافة");
+      toast.error(isMissingFeature(error) ? FEATURE_UNAVAILABLE : describeError(error, "تعذّرت إضافة الموظف. حاول مرة أخرى"));
+      return;
     }
-    toast.success(`تمت إضافة الموظف بدور ${ROLES[role].label}`);
+    toast.success(`أُضيف الموظف بدور «${ROLES[role].label}»`);
     setEmail("");
     load();
   };
 
-  const removeStaff = async (id: string) => {
-    if (!confirm("إزالة هذا الموظف من فريق الفعالية؟")) return;
-    const { error } = await (supabase as any).from("event_staff").delete().eq("id", id);
-    if (error) return toast.error("تعذّرت الإزالة");
-    setStaff(staff.filter((s) => s.id !== id));
-    toast.success("تمت الإزالة");
+  const removeStaff = async (s: StaffRow) => {
+    const confirmed = await confirmAction({
+      title: `إزالة «${nameOf(s)}» من فريق الفعالية؟`,
+      description: "يخرج من فريق هذه الفعالية ومن دوره فيها. حسابه في نكفيك لا يتأثر، ويمكنك إضافته مرة أخرى متى شئت.",
+      confirmLabel: "إزالة من الفريق",
+      destructive: true,
+    });
+    if (!confirmed) return;
+    const { error } = await untyped("event_staff").delete().eq("id", s.id);
+    if (error) {
+      toast.error(describeError(error, "تعذّرت إزالة الموظف. حاول مرة أخرى"));
+      return;
+    }
+    setStaff((prev) => prev.filter((x) => x.id !== s.id));
+    toast.success("أُزيل الموظف من فريق الفعالية");
   };
 
-  const tagline = "كل موظف يحصل على صلاحيات دوره فقط، لا أكثر";
+  const copyRegisterLink = async () => {
+    const link = `${window.location.origin}/register`;
+    if (await copyText(link)) toast.success("نُسخ رابط إنشاء الحساب");
+    else toast.error(`تعذّر النسخ. الرابط: ${link}`);
+  };
 
   return (
-    <DashboardLayout>
-      <div className="space-y-6">
-        <div className="space-y-2">
-          <Link to="/dashboard/events" className="inline-flex items-center gap-1.5 text-[13px] font-semibold leading-5 text-primary">
-            <ArrowRight className="h-4 w-4" /> العودة لفعالياتي
-          </Link>
-          <PageHeader title="فريق الفعالية" description={eventTitle ? `${eventTitle}، ${tagline}` : tagline} />
-        </div>
-
-        {tableMissing && (
-          <div className="flex items-start gap-3 rounded-2xl bg-[#FDF3E3] p-4 text-sm leading-relaxed text-[#9A5F12]">
-            <AlertTriangle className="mt-0.5 h-5 w-5 flex-shrink-0" />
-            <p>شغّل ملف <bdi dir="ltr">nakfik_invitation_v2.sql</bdi> في Supabase لتفعيل فريق الفعالية، بعدها ارجع لهذه الصفحة.</p>
-          </div>
-        )}
-
+    <EventPageShell
+      page={page}
+      eventId={eventId}
+      active="staff"
+      title="فريق الفعالية"
+      description="أضف موظفيك في هذه الفعالية وحدّد دور كل واحد منهم"
+      loading={loading}
+      error={loadError}
+      onRetry={() => {
+        setLoading(true);
+        setLoadError(false);
+        load();
+      }}
+      skeleton={
         <div className="grid items-start gap-6 xl:grid-cols-3">
-          {/* قائمة الفريق */}
-          <div className="min-w-0 space-y-4 xl:col-span-2">
-            <Panel flush title="أعضاء الفريق" description={loading || staff.length === 0 ? undefined : memberCount(staff.length)}>
-              {loading ? (
-                <div className="space-y-3 px-6 pb-6">
-                  {[1, 2, 3].map((i) => <div key={i} className="h-14 animate-pulse rounded-xl bg-muted/60" />)}
-                </div>
-              ) : staff.length === 0 ? (
-                <EmptyState
-                  icon={Users}
-                  title="لا يوجد موظفون بعد"
-                  description="أضف أول موظف ليظهر هنا مع دوره وصلاحياته"
-                  action={<Button variant="soft" size="sm" onClick={() => emailRef.current?.focus()}><Plus className="h-4 w-4" /> إضافة موظف</Button>}
-                />
-              ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead className="ps-6">الموظف</TableHead>
-                      <TableHead className="hidden sm:table-cell">الدور</TableHead>
-                      <TableHead className="pe-6"><span className="sr-only">إزالة</span></TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {staff.map((s) => {
-                      const r = ROLES[s.role] || ROLES.checkin;
-                      return (
-                        <TableRow key={s.id}>
-                          <TableCell className="whitespace-nowrap ps-6">
-                            <p className="font-semibold leading-[22px]">{s.profile?.full_name || "مستخدم"}</p>
-                            <p className="text-xs leading-[18px] text-muted-foreground"><bdi dir="ltr">{s.profile?.email || s.user_id}</bdi></p>
-                            <p className="mt-1 flex items-center gap-1.5 text-xs sm:hidden"><r.Icon className="h-3.5 w-3.5 text-primary" /> {r.label}</p>
-                          </TableCell>
-                          <TableCell className="hidden whitespace-nowrap sm:table-cell">
-                            <span className="inline-flex items-center gap-2"><r.Icon className="h-4 w-4 text-primary" /> {r.label}</span>
-                          </TableCell>
-                          <TableCell className="pe-6 text-end">
-                            <Button variant="ghost" size="icon" className="h-9 w-9 text-destructive hover:text-destructive" onClick={() => removeStaff(s.id)} aria-label="إزالة من الفريق">
-                              <Trash2 className="h-4 w-4" />
-                            </Button>
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              )}
-            </Panel>
-            <p className="text-xs leading-5 text-muted-foreground">
-              ملاحظة: موظف "تسجيل الدخول" يُعيَّن على بوابة محددة من صفحة تعيين البوابات، وجميع عمليات مسحه تُسجل على بوابته تلقائياً.
-            </p>
-          </div>
-
-          {/* إضافة موظف */}
-          <Panel title="إضافة موظف" bodyClassName="space-y-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="staff-email">البريد الإلكتروني للموظف (حسابه في نكفيك)</Label>
-              <Input ref={emailRef} id="staff-email" dir="ltr" placeholder="staff@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
-            </div>
-            <div className="space-y-1.5">
-              <Label>الدور والصلاحيات</Label>
-              <div className="space-y-2.5">
-                {Object.entries(ROLES).map(([k, r]) => (
-                  <button
-                    key={k}
-                    type="button"
-                    aria-pressed={role === k}
-                    onClick={() => setRole(k)}
-                    className={`block w-full rounded-xl p-3 text-start transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                      role === k ? "bg-secondary ring-2 ring-primary" : "bg-muted/50 hover:bg-secondary"
-                    }`}
-                  >
-                    <span className="flex items-center gap-2 text-sm font-semibold">
-                      <r.Icon className="h-4 w-4 text-primary" /> {r.label}
-                    </span>
-                    <span className="mt-0.5 block text-xs text-muted-foreground">{r.desc}</span>
-                    <span className="mt-1.5 block space-y-0.5">
-                      {r.perms.map((p) => (
-                        <span key={p} className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                          <Check className="h-3.5 w-3.5 flex-none text-primary" /> {p}
-                        </span>
-                      ))}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-            <Button onClick={addStaff} disabled={adding} className="w-full">
-              {adding ? "جارٍ الإضافة..." : "إضافة للفريق"}
-            </Button>
-          </Panel>
+          <div className="h-72 animate-pulse rounded-2xl bg-card shadow-soft xl:col-span-2" />
+          <div className="h-96 animate-pulse rounded-2xl bg-card shadow-soft" />
         </div>
-      </div>
-    </DashboardLayout>
+      }
+    >
+      {() => (
+        <>
+          {unavailable && (
+            <div className="flex items-start gap-3 rounded-2xl bg-[#FDF3E3] p-4 text-sm leading-6 text-[#9A5F12]">
+              <AlertTriangle className="mt-0.5 h-5 w-5 flex-none" />
+              <p>فريق الفعالية غير مفعّل في حسابك حالياً. تواصل مع الدعم لتفعيله.</p>
+            </div>
+          )}
+
+          <div className="grid items-start gap-6 xl:grid-cols-3">
+            {/* قائمة الفريق */}
+            <div className="min-w-0 space-y-4 xl:col-span-2">
+              <Panel flush title="أعضاء الفريق" description={staff.length === 0 ? undefined : memberCount(staff.length)}>
+                {staff.length === 0 ? (
+                  <EmptyState
+                    icon={Users}
+                    title="لا يوجد موظفون بعد"
+                    description="أضف موظفاً ببريده المسجل في نكفيك، فيظهر هنا مع دوره"
+                    action={
+                      !unavailable && (
+                        <Button variant="soft" onClick={() => emailRef.current?.focus()}><Plus className="h-4 w-4" /> إضافة موظف</Button>
+                      )
+                    }
+                  />
+                ) : (
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead className="ps-6">الموظف</TableHead>
+                        <TableHead className="hidden sm:table-cell">الدور</TableHead>
+                        <TableHead className="pe-6"><span className="sr-only">إزالة</span></TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {staff.map((s) => {
+                        const r = ROLES[s.role] || ROLES.checkin;
+                        return (
+                          <TableRow key={s.id}>
+                            <TableCell className="ps-6">
+                              <p className="font-semibold leading-[22px]">{s.profile?.full_name?.trim() || "موظف"}</p>
+                              <p className="break-all text-xs leading-[18px] text-muted-foreground">
+                                {s.profile?.email ? <bdi dir="ltr">{s.profile.email}</bdi> : "البريد غير متاح"}
+                              </p>
+                              {/* الجوال: الدور ينزل تحت الاسم */}
+                              <p className="mt-1 flex items-center gap-1.5 text-xs sm:hidden"><r.Icon className="h-3.5 w-3.5 text-primary" /> {r.label}</p>
+                            </TableCell>
+                            <TableCell className="hidden whitespace-nowrap sm:table-cell">
+                              <span className="inline-flex items-center gap-2"><r.Icon className="h-4 w-4 text-primary" /> {r.label}</span>
+                            </TableCell>
+                            <TableCell className="pe-4 text-end sm:pe-6">
+                              <Button variant="ghost" size="icon" className="text-destructive hover:text-destructive" onClick={() => removeStaff(s)} aria-label={`إزالة ${nameOf(s)} من الفريق`}>
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                )}
+              </Panel>
+              <p className="text-xs leading-5 text-muted-foreground">
+                الأدوار هنا تنظّم فريقك وتوضّح مهمة كل موظف. أما دخول الموظف بحسابه الخاص، كتسجيل الحضور عند بوابة، فيُفعَّل من فريق نكفيك،
+                فتواصل مع الدعم بعد إضافته. ولأعضاء فريقك في كل الفعاليات افتح{" "}
+                <Link to="/dashboard/team" className="font-semibold text-primary hover:underline">إدارة الفريق</Link>.
+              </p>
+            </div>
+
+            {/* إضافة موظف */}
+            <Panel title="إضافة موظف">
+              <form onSubmit={addStaff} noValidate className="space-y-4">
+                <div className="space-y-1.5">
+                  <Label htmlFor="staff-email">بريد الموظف</Label>
+                  <Input
+                    ref={emailRef}
+                    id="staff-email"
+                    type="email"
+                    inputMode="email"
+                    dir="ltr"
+                    className="text-end"
+                    placeholder="staff@example.com"
+                    autoComplete="off"
+                    value={email}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      setEmailError(null);
+                      setNoAccountFor(null);
+                    }}
+                    disabled={unavailable}
+                    aria-invalid={!!emailError}
+                  />
+                  {emailError ? (
+                    <p className="text-xs leading-[18px] text-destructive">{emailError}</p>
+                  ) : (
+                    <p className="text-xs leading-[18px] text-muted-foreground">البريد الذي سجّل به الموظف حسابه في نكفيك.</p>
+                  )}
+                  {noAccountFor && (
+                    <div className="space-y-2.5 rounded-xl bg-[#FDF3E3] p-3 text-[13px] leading-5 text-[#9A5F12]">
+                      <p>
+                        لا يوجد حساب في نكفيك بالبريد <bdi dir="ltr" className="break-all font-semibold">{noAccountFor}</bdi>.
+                        اطلب من الموظف إنشاء حساب بهذا البريد، ثم أضفه هنا.
+                      </p>
+                      <Button type="button" variant="outline" className="bg-card text-foreground" onClick={copyRegisterLink}>
+                        <Copy className="h-4 w-4" /> نسخ رابط إنشاء الحساب
+                      </Button>
+                    </div>
+                  )}
+                </div>
+                <div className="space-y-1.5">
+                  <Label>الدور ومهامه</Label>
+                  <div className="space-y-2.5">
+                    {Object.entries(ROLES).map(([k, r]) => (
+                      <button
+                        key={k}
+                        type="button"
+                        aria-pressed={role === k}
+                        onClick={() => setRole(k)}
+                        className={`block w-full rounded-xl p-3 text-start outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring ${
+                          role === k ? "bg-secondary ring-2 ring-primary" : "bg-muted/50 hover:bg-secondary"
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 text-sm font-semibold">
+                          <r.Icon className="h-4 w-4 text-primary" /> {r.label}
+                        </span>
+                        <span className="mt-0.5 block text-xs text-muted-foreground">{r.desc}</span>
+                        <span className="mt-1.5 block space-y-0.5">
+                          {r.duties.map((duty) => (
+                            <span key={duty} className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                              <Check className="h-3.5 w-3.5 flex-none text-primary" /> {duty}
+                            </span>
+                          ))}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <Button type="submit" disabled={adding || unavailable} className="w-full">
+                  {adding && <Loader2 className="h-4 w-4 animate-spin" />} إضافة للفريق
+                </Button>
+              </form>
+            </Panel>
+          </div>
+        </>
+      )}
+    </EventPageShell>
   );
 };
 
-export default EventStaff;
+// تبديل الفعالية في الرابط يبدأ الصفحة من جديد، فلا تبقى بيانات فعالية تحت اسم أخرى
+const EventStaffPage = () => {
+  const { eventId } = useParams();
+  return <EventStaff key={eventId} />;
+};
+
+export default EventStaffPage;

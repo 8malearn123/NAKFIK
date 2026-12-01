@@ -43,6 +43,11 @@ export const en = {
     attendee: "attendee",
     registered: "registered",
     lang: "عربي",
+    retry: "Try again",
+    viewEvent: "View event",
+    undo: "Undo",
+    loadErrorTitle: "Could not load the data",
+    loadErrorDesc: "Check your internet connection and try again.",
   },
 
   // Navbar
@@ -65,6 +70,11 @@ export const en = {
     myNetwork: "My Network",
     notifications: "Notifications",
     logout: "Logout",
+    myCards: "My Cards",
+    favorites: "Favorites",
+    account: "My account",
+    cardPaused: "Off",
+    unreadDot: "You have unread notifications",
   },
   badges: {
     new: "New",
@@ -79,6 +89,7 @@ export const en = {
     title: "Inbox",
     markAllRead: "Mark all as read",
     unreadLabel: "unread",
+    markFailed: "Could not update the notifications",
   },
   notFound: {
     title: "Page Not Found",

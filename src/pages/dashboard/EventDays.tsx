@@ -1,24 +1,25 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import DashboardLayout from "@/components/dashboard/DashboardLayout";
+import { toast } from "sonner";
+import { AlertTriangle, CalendarDays, Loader2, Plus, Save, Trash2, Wand2, X } from "lucide-react";
+import { confirmAction } from "@/components/app/ConfirmDialog";
 import EmptyState from "@/components/app/EmptyState";
-import PageHeader from "@/components/app/PageHeader";
 import Panel from "@/components/app/Panel";
+import StatusBadge from "@/components/app/StatusBadge";
+import EventPageShell from "@/components/event-pages/EventPageShell";
+import { dateFromKey, findUserIdByEmail, isMissingFeature, localDateKey, untyped } from "@/components/event-pages/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { useEventPage, type EventRow } from "@/hooks/useEventPage";
 import { supabase } from "@/integrations/supabase/client";
-import { useAuth } from "@/contexts/AuthContext";
+import { describeError } from "@/lib/errors";
 import { formatNumber } from "@/lib/format";
-import { toast } from "sonner";
-import {
-  AlertTriangle, ArrowRight, CalendarDays, Loader2, Plus, Save, Trash2, Wand2, X,
-} from "lucide-react";
 
-// أيام الفعالية — لكل يوم: فريق مستقل، بوابات مستقلة، وتجهيزات يومية.
-// الحضور والمسح يُوسمان باليوم فتصير التقارير يومية أو إجمالية.
+// أيام الفعالية: لكل يوم فريقه وبواباته وتجهيزاته.
+// الحضور والمسح يُوسمان باليوم، فتصير التقارير يومية أو إجمالية.
 
 interface Day {
   id: string;
@@ -28,16 +29,20 @@ interface Day {
   notes: string | null;
 }
 
-interface Gate { id: string; name_ar: string; checkpoint_type: string; }
-interface GateLink { id: string; checkpoint_id: string; event_day_id: string; }
-interface StaffRow { id: string; event_day_id: string; user_id: string; role: string; }
-interface Candidate { id: string; name: string; }
+interface Gate { id: string; name_ar: string; checkpoint_type: string }
+interface GateLink { id: string; checkpoint_id: string; event_day_id: string }
+interface StaffRow { id: string; event_day_id: string; user_id: string; role: string }
+interface Person { id: string; name: string }
 
 const ROLE_LABELS: Record<string, string> = {
   gate_staff: "موظف بوابات",
   organizer: "منظم",
   supervisor: "مشرف",
 };
+
+const GATE_TYPES: Record<string, string> = { entry: "دخول", exit: "خروج", session: "جلسة", section: "قسم" };
+
+const DAY_NAMES = ["الأول", "الثاني", "الثالث", "الرابع", "الخامس", "السادس", "السابع", "الثامن", "التاسع", "العاشر"];
 
 // العدد مع معدوده بالصيغة الصحيحة: يوم واحد، يومين، 3 أيام، 11 يوماً، 100 يوم
 const dayCount = (n: number) => {
@@ -49,251 +54,345 @@ const dayCount = (n: number) => {
   return `${formatNumber(n)} يوم`;
 };
 
-const DAY_NAMES = ["الأول", "الثاني", "الثالث", "الرابع", "الخامس", "السادس", "السابع", "الثامن", "التاسع", "العاشر"];
+const dayName = (d: Pick<Day, "title" | "day_number">) => d.title?.trim() || `اليوم ${d.day_number}`;
+// ما يُحفظ بزر «حفظ» في بطاقة اليوم: أي فرق فيه عن آخر نسخة محفوظة تعديل لم يُحفظ
+const daySignature = (d: Day) => JSON.stringify([d.title?.trim() || "", d.day_date, d.notes?.trim() || ""]);
+const byNumber = (a: Day, b: Day) => a.day_number - b.day_number;
+
+const CHIP = "inline-flex h-8 max-w-full items-center gap-1 rounded-lg bg-card pe-1 ps-2.5 text-xs font-semibold";
+// الزر صغير شكلاً ومساحة لمسه 40 بكسل
+const CHIP_REMOVE =
+  "relative grid h-6 w-6 flex-none place-items-center rounded-md text-muted-foreground outline-none transition-colors after:absolute after:-inset-2 hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
 
 const EventDays = () => {
   const { eventId } = useParams();
-  const { organization } = useAuth();
-  const [event, setEvent] = useState<{ title_ar: string; start_date: string; end_date: string | null } | null>(null);
+  const page = useEventPage(eventId);
+  const ownedId = page.event?.id;
+  const organizationId = page.event?.organization_id;
   const [days, setDays] = useState<Day[]>([]);
+  const [savedDays, setSavedDays] = useState<Day[]>([]);
   const [gates, setGates] = useState<Gate[]>([]);
   const [gateLinks, setGateLinks] = useState<GateLink[]>([]);
   const [linksSupported, setLinksSupported] = useState(true);
   const [staff, setStaff] = useState<StaffRow[]>([]);
-  const [candidates, setCandidates] = useState<Candidate[]>([]);
+  // من يمكن إضافته لفريق يوم: له حساب في نكفيك
+  const [people, setPeople] = useState<Person[]>([]);
+  // أعضاء في فريق المؤسسة لا حساب لهم بعد، يظهرون في القائمة معطّلين
+  const [noAccount, setNoAccount] = useState<string[]>([]);
+  const [names, setNames] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
-  const [needsSql, setNeedsSql] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
   const [savingDay, setSavingDay] = useState<string | null>(null);
+  // إجراء واحد جارٍ في كل مرة، فلا تتكرر الإضافة بضغطتين متتاليتين
+  const [busy, setBusyState] = useState<string | null>(null);
+  // النسخة الفورية تسبق إعادة الرسم، فتمنع الضغطة الثانية حتى لو جاءت في اللحظة نفسها
+  const busyRef = useRef<string | null>(null);
+  const setBusy = (key: string | null) => {
+    busyRef.current = key;
+    setBusyState(key);
+  };
 
-  useEffect(() => { document.title = "أيام الفعالية | نكفيك"; }, []);
+  const loadPeople = useCallback(async (eventKey: string, orgId: string, staffRows: StaffRow[]) => {
+    const [orgRes, membersRes, eventStaffRes] = await Promise.all([
+      supabase.from("organizations").select("owner_id").eq("id", orgId).maybeSingle(),
+      supabase.from("team_members").select("user_id, full_name, email").eq("organization_id", orgId),
+      untyped("event_staff").select("user_id").eq("event_id", eventKey),
+    ]);
+    const accounts = new Set<string>();
+    const teamNames = new Map<string, string>();
+    if (orgRes.data?.owner_id) accounts.add(orgRes.data.owner_id);
+    for (const s of (eventStaffRes.data ?? []) as unknown as { user_id: string }[]) accounts.add(s.user_id);
+
+    // عضو فريق بلا حساب مربوط: نبحث عن حسابه ببريده، ومن لا حساب له يظهر في القائمة معطّلاً
+    const pending: string[] = [];
+    await Promise.all(
+      (membersRes.data ?? []).map(async (m) => {
+        const name = m.full_name?.trim() || m.email || "عضو";
+        let id = m.user_id;
+        if (!id && m.email) id = (await findUserIdByEmail(m.email)).id;
+        if (id) {
+          accounts.add(id);
+          teamNames.set(id, name);
+        } else {
+          pending.push(name);
+        }
+      }),
+    );
+
+    const ids = [...new Set([...accounts, ...staffRows.map((s) => s.user_id)])];
+    const { data: profiles } = ids.length
+      ? await supabase.from("profiles").select("id, full_name, email").in("id", ids)
+      : { data: [] as { id: string; full_name: string | null; email: string | null }[] };
+    const resolved: Record<string, string> = {};
+    for (const id of ids) {
+      const profile = (profiles ?? []).find((p) => p.id === id);
+      resolved[id] = profile?.full_name?.trim() || teamNames.get(id) || profile?.email || "عضو";
+    }
+    setNames(resolved);
+    setPeople([...accounts].map((id) => ({ id, name: resolved[id] })).sort((a, b) => a.name.localeCompare(b.name, "ar")));
+    setNoAccount(pending.sort((a, b) => a.localeCompare(b, "ar")));
+  }, []);
 
   const load = useCallback(async () => {
-    if (!eventId) return;
-    const [{ data: evt }, daysRes, { data: cps }] = await Promise.all([
-      supabase.from("events").select("title_ar, start_date, end_date").eq("id", eventId).single(),
-      supabase.from("event_days" as any).select("*").eq("event_id", eventId).order("day_number"),
-      supabase.from("checkpoints").select("id, name_ar, checkpoint_type").eq("event_id", eventId).order("display_order"),
+    if (!ownedId || !organizationId) return;
+    const [daysRes, gatesRes] = await Promise.all([
+      untyped("event_days").select("*").eq("event_id", ownedId).order("day_number"),
+      supabase.from("checkpoints").select("id, name_ar, checkpoint_type").eq("event_id", ownedId).order("display_order"),
     ]);
-    setEvent(evt as any);
     if (daysRes.error) {
-      setNeedsSql(true);
+      describeError(daysRes.error);
+      if (isMissingFeature(daysRes.error)) setUnavailable(true);
+      else setLoadError(true);
       setLoading(false);
       return;
     }
-    const dayList = (daysRes.data as any as Day[]) || [];
+    const dayList = (daysRes.data ?? []) as unknown as Day[];
+    const gateList = (gatesRes.data ?? []) as Gate[];
+
+    // البوابة تخدم أي عدد من الأيام، وفريق كل يوم مستقل
+    const [linksRes, staffRes] = await Promise.all([
+      gateList.length ? untyped("checkpoint_days").select("id, checkpoint_id, event_day_id").in("checkpoint_id", gateList.map((g) => g.id)) : null,
+      dayList.length ? untyped("event_day_staff").select("*").in("event_day_id", dayList.map((d) => d.id)) : null,
+    ]);
+    const staffRows = staffRes && !staffRes.error ? ((staffRes.data ?? []) as unknown as StaffRow[]) : [];
+
     setDays(dayList);
-    const gateList = ((cps as any) || []) as Gate[];
+    setSavedDays(dayList);
     setGates(gateList);
-
-    // روابط البوابات بالأيام (متعدد-لمتعدد): البوابة تخدم أي عدد من الأيام
-    if (gateList.length) {
-      const linksRes = await supabase
-        .from("checkpoint_days" as any)
-        .select("id, checkpoint_id, event_day_id")
-        .in("checkpoint_id", gateList.map(g => g.id));
-      if (linksRes.error) { setLinksSupported(false); setGateLinks([]); }
-      else { setLinksSupported(true); setGateLinks(((linksRes.data as any) || []) as GateLink[]); }
-    } else {
-      setGateLinks([]);
-    }
-
-    if (dayList.length) {
-      const { data: st } = await supabase
-        .from("event_day_staff" as any)
-        .select("*")
-        .in("event_day_id", dayList.map(d => d.id));
-      setStaff(((st as any) || []) as StaffRow[]);
-    } else {
-      setStaff([]);
-    }
+    setLinksSupported(!linksRes?.error);
+    setGateLinks(linksRes && !linksRes.error ? ((linksRes.data ?? []) as unknown as GateLink[]) : []);
+    setStaff(staffRows);
+    setUnavailable(false);
+    setLoadError(false);
     setLoading(false);
-  }, [eventId]);
+    loadPeople(ownedId, organizationId, staffRows);
+  }, [ownedId, organizationId, loadPeople]);
 
-  useEffect(() => { load(); }, [load]);
-
-  // مرشحو الفريق: أعضاء المؤسسة + المالك
   useEffect(() => {
-    if (!organization) return;
-    (async () => {
-      const { data: members } = await supabase
-        .from("team_members").select("user_id").eq("organization_id", organization.id);
-      const ids = new Set<string>(((members as any) || []).map((m: any) => m.user_id));
-      ids.add((organization as any).owner_id);
-      if (!ids.size) return;
-      const { data: profs } = await supabase.from("profiles").select("id, full_name, email").in("id", [...ids]);
-      setCandidates(((profs as any) || []).map((p: any) => ({ id: p.id, name: p.full_name || p.email || "عضو" })));
-    })();
-  }, [organization]);
+    if (ownedId) load();
+  }, [ownedId, load]);
 
-  const nameOf = (id: string) => candidates.find(c => c.id === id)?.name || "عضو";
+  const savedSignatures = useMemo(() => new Map(savedDays.map((d) => [d.id, daySignature(d)])), [savedDays]);
+  const isDirty = (d: Day) => savedSignatures.get(d.id) !== daySignature(d);
+  const anyDirty = days.some(isDirty);
+  const nameOf = (id: string) => names[id] || "عضو";
 
-  // توليد الأيام تلقائياً من مدة الفعالية
-  const generateDays = async () => {
-    if (!event || !eventId) return;
+  // الإضافات تدخل القائمتين مباشرة دون إعادة تحميل، فلا تضيع تعديلات بقية الأيام غير المحفوظة
+  const addDaysLocally = (fresh: Day[]) => {
+    setDays((prev) => [...prev, ...fresh].sort(byNumber));
+    setSavedDays((prev) => [...prev, ...fresh].sort(byNumber));
+  };
+
+  const generateDays = async (event: EventRow) => {
+    if (busyRef.current) return;
     const start = new Date(event.start_date);
     const end = new Date(event.end_date || event.start_date);
-    const endDay = new Date(end.getFullYear(), end.getMonth(), end.getDate());
-    const cur = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+    const cursor = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+    const last = new Date(end.getFullYear(), end.getMonth(), end.getDate()).getTime();
     const list: { event_id: string; day_number: number; day_date: string; title: string }[] = [];
-    let n = 1;
-    while (cur.getTime() <= endDay.getTime() && n <= 30) {
-      list.push({
-        event_id: eventId,
-        day_number: n,
-        day_date: `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, "0")}-${String(cur.getDate()).padStart(2, "0")}`,
-        title: `اليوم ${DAY_NAMES[n - 1] || n}`,
-      });
-      cur.setDate(cur.getDate() + 1);
-      n++;
+    for (let n = 1; cursor.getTime() <= last && n <= 30; n++) {
+      list.push({ event_id: event.id, day_number: n, day_date: localDateKey(cursor), title: `اليوم ${DAY_NAMES[n - 1] || n}` });
+      cursor.setDate(cursor.getDate() + 1);
     }
-    const existing = new Set(days.map(d => d.day_number));
-    const fresh = list.filter(d => !existing.has(d.day_number));
-    if (!fresh.length) { toast.info("الأيام مولدة مسبقاً"); return; }
-    const { error } = await supabase.from("event_days" as any).insert(fresh as any);
-    if (error) return toast.error(error.message);
+    const existing = new Set(savedDays.map((d) => d.day_number));
+    const fresh = list.filter((d) => !existing.has(d.day_number));
+    if (!fresh.length) {
+      toast.info("أيام الفعالية كلها مضافة مسبقاً");
+      return;
+    }
+    setBusy("generate");
+    const { data, error } = await untyped("event_days").insert(fresh as never).select("*");
+    setBusy(null);
+    if (error) {
+      toast.error(describeError(error, "تعذّر إنشاء الأيام. حاول مرة أخرى"));
+      return;
+    }
+    addDaysLocally((data ?? []) as unknown as Day[]);
     toast.success(`تم إنشاء ${dayCount(fresh.length)}`);
-    load();
   };
 
-  const addDay = async () => {
-    if (!eventId) return;
-    const maxN = Math.max(0, ...days.map(d => d.day_number));
-    const lastDate = days.length ? new Date(days[days.length - 1].day_date) : new Date(event?.start_date || Date.now());
-    lastDate.setDate(lastDate.getDate() + (days.length ? 1 : 0));
-    const { error } = await supabase.from("event_days" as any).insert({
-      event_id: eventId,
-      day_number: maxN + 1,
-      day_date: lastDate.toISOString().slice(0, 10),
-      title: `اليوم ${DAY_NAMES[maxN] || maxN + 1}`,
-    } as any);
-    if (error) return toast.error(error.message);
-    load();
+  const addDay = async (event: EventRow) => {
+    if (busyRef.current) return;
+    const lastDay = [...savedDays].sort(byNumber).pop();
+    // اليوم التالي لآخر يوم محفوظ، أو يوم بداية الفعالية إن لم توجد أيام
+    const date = lastDay ? dateFromKey(lastDay.day_date) : new Date(event.start_date);
+    if (lastDay) date.setDate(date.getDate() + 1);
+    const number = (lastDay?.day_number ?? 0) + 1;
+    setBusy("add");
+    const { data, error } = await untyped("event_days")
+      .insert({ event_id: event.id, day_number: number, day_date: localDateKey(date), title: `اليوم ${DAY_NAMES[number - 1] || number}` } as never)
+      .select("*")
+      .single();
+    setBusy(null);
+    if (error || !data) {
+      toast.error(describeError(error, "تعذّرت إضافة اليوم. حاول مرة أخرى"));
+      return;
+    }
+    addDaysLocally([data as unknown as Day]);
   };
 
-  const updateDayLocal = (id: string, patch: Partial<Day>) =>
-    setDays(prev => prev.map(d => (d.id === id ? { ...d, ...patch } : d)));
+  const updateDayLocal = (id: string, patch: Partial<Day>) => setDays((prev) => prev.map((d) => (d.id === id ? { ...d, ...patch } : d)));
 
   const saveDay = async (d: Day) => {
+    if (!d.day_date) {
+      toast.error("حدّد تاريخ اليوم قبل الحفظ");
+      return;
+    }
+    const fields = { title: d.title?.trim() || null, notes: d.notes?.trim() || null, day_date: d.day_date };
     setSavingDay(d.id);
-    const { error } = await supabase
-      .from("event_days" as any)
-      .update({ title: d.title, notes: d.notes, day_date: d.day_date } as any)
-      .eq("id", d.id);
+    const { error } = await untyped("event_days").update(fields as never).eq("id", d.id);
     setSavingDay(null);
-    if (error) return toast.error(error.message);
-    toast.success("تم حفظ اليوم");
+    if (error) {
+      toast.error(describeError(error, "تعذّر حفظ اليوم. حاول مرة أخرى"));
+      return;
+    }
+    setSavedDays((prev) => prev.map((x) => (x.id === d.id ? { ...x, ...fields } : x)));
+    toast.success(`حُفظ «${dayName(d)}»`);
   };
 
   const removeDay = async (d: Day) => {
-    if (!confirm(`حذف «${d.title || `اليوم ${d.day_number}`}»؟ ستُفك بواباته وفريقه.`)) return;
-    const { error } = await supabase.from("event_days" as any).delete().eq("id", d.id);
-    if (error) return toast.error(error.message);
-    load();
+    const confirmed = await confirmAction({
+      title: `حذف «${dayName(savedDays.find((x) => x.id === d.id) ?? d)}»؟`,
+      description: "يُلغى فريق هذا اليوم وربط بواباته به. عمليات المسح المسجلة فيه تبقى في قائمة الحضور دون يوم محدد.",
+      confirmLabel: "حذف اليوم",
+      destructive: true,
+    });
+    if (!confirmed) return;
+    const { error } = await untyped("event_days").delete().eq("id", d.id);
+    if (error) {
+      toast.error(describeError(error, "تعذّر حذف اليوم. حاول مرة أخرى"));
+      return;
+    }
+    setDays((prev) => prev.filter((x) => x.id !== d.id));
+    setSavedDays((prev) => prev.filter((x) => x.id !== d.id));
+    setStaff((prev) => prev.filter((s) => s.event_day_id !== d.id));
+    setGateLinks((prev) => prev.filter((l) => l.event_day_id !== d.id));
+    toast.success("حُذف اليوم");
   };
 
-  const addStaff = async (dayId: string, userId: string, role: string) => {
-    if (!userId) return;
-    const { error } = await supabase.from("event_day_staff" as any).insert({
-      event_day_id: dayId, user_id: userId, role,
-    } as any);
-    if (error) return toast.error(error.message.includes("duplicate") ? "معيَّن في هذا اليوم مسبقاً" : error.message);
-    load();
+  const addStaff = async (d: Day, userId: string, role: string) => {
+    if (!userId || busyRef.current) return false;
+    setBusy(`staff:${d.id}`);
+    const { data, error } = await untyped("event_day_staff").insert({ event_day_id: d.id, user_id: userId, role } as never).select("*").single();
+    setBusy(null);
+    if (error || !data) {
+      toast.error(describeError(error, "تعذّرت إضافة العضو إلى فريق اليوم. حاول مرة أخرى"));
+      return false;
+    }
+    setStaff((prev) => [...prev, data as unknown as StaffRow]);
+    return true;
   };
 
-  const removeStaff = async (rowId: string) => {
-    await supabase.from("event_day_staff" as any).delete().eq("id", rowId);
-    load();
+  const removeStaff = async (d: Day, s: StaffRow) => {
+    const confirmed = await confirmAction({
+      title: `إزالة «${nameOf(s.user_id)}» من فريق «${dayName(d)}»؟`,
+      description: "لن يظهر ضمن فريق هذا اليوم، وبقية الأيام لا تتأثر.",
+      confirmLabel: "إزالة من فريق اليوم",
+      destructive: true,
+    });
+    if (!confirmed) return;
+    const { error } = await untyped("event_day_staff").delete().eq("id", s.id);
+    if (error) {
+      toast.error(describeError(error, "تعذّرت إزالة العضو. حاول مرة أخرى"));
+      return;
+    }
+    setStaff((prev) => prev.filter((x) => x.id !== s.id));
   };
 
   const linkGate = async (gateId: string, dayId: string) => {
-    const { data, error } = await supabase
-      .from("checkpoint_days" as any)
-      .insert({ checkpoint_id: gateId, event_day_id: dayId } as any)
-      .select()
-      .single();
-    if (error) {
-      if (error.message.includes("checkpoint_days")) setLinksSupported(false);
-      return toast.error(error.message.includes("duplicate") ? "البوابة مسندة لهذا اليوم مسبقاً" : "نفّذ ملف SQL الخاص بتوزيع البوابات على الأيام أولاً");
+    if (busyRef.current) return;
+    setBusy(`gate:${dayId}:${gateId}`);
+    const { data, error } = await untyped("checkpoint_days").insert({ checkpoint_id: gateId, event_day_id: dayId } as never).select("*").single();
+    setBusy(null);
+    if (error || !data) {
+      if (isMissingFeature(error)) setLinksSupported(false);
+      toast.error(describeError(error, "تعذّر إسناد البوابة لهذا اليوم. حاول مرة أخرى"));
+      return;
     }
-    setGateLinks(prev => [...prev, data as any]);
+    setGateLinks((prev) => [...prev, data as unknown as GateLink]);
   };
 
   const unlinkGate = async (linkId: string) => {
-    const { error } = await supabase.from("checkpoint_days" as any).delete().eq("id", linkId);
-    if (error) return toast.error(error.message);
-    setGateLinks(prev => prev.filter(l => l.id !== linkId));
+    const { error } = await untyped("checkpoint_days").delete().eq("id", linkId);
+    if (error) {
+      toast.error(describeError(error, "تعذّرت إزالة البوابة من هذا اليوم. حاول مرة أخرى"));
+      return;
+    }
+    setGateLinks((prev) => prev.filter((l) => l.id !== linkId));
   };
 
-  const tagline = "لكل يوم فريقه وبواباته وتجهيزاته، وحضوره يُسجل مستقلاً";
-  const header = (actions?: React.ReactNode) => (
-    <div className="space-y-2">
-      <Link to="/dashboard/events" className="inline-flex items-center gap-1.5 text-[13px] font-semibold leading-5 text-primary">
-        <ArrowRight className="h-4 w-4" /> العودة لفعالياتي
-      </Link>
-      <PageHeader title="أيام الفعالية" description={event?.title_ar ? `${event.title_ar}، ${tagline}` : tagline} actions={actions} />
-    </div>
-  );
-
-  if (loading) {
-    return (
-      <DashboardLayout>
-        <div className="space-y-6">
-          {header()}
-          {[1, 2].map(i => <div key={i} className="h-80 animate-pulse rounded-2xl bg-card shadow-soft" />)}
-        </div>
-      </DashboardLayout>
-    );
-  }
-
   return (
-    <DashboardLayout>
-      <div className="space-y-6">
-        {header(
+    <EventPageShell
+      page={page}
+      eventId={eventId}
+      active="days"
+      title="أيام الفعالية"
+      description="لكل يوم فريقه وبواباته وتجهيزاته، وحضوره يُسجَّل مستقلاً"
+      loading={loading}
+      error={loadError}
+      onRetry={() => {
+        setLoading(true);
+        setLoadError(false);
+        load();
+      }}
+      unsavedChanges={anyDirty}
+      skeleton={[1, 2].map((i) => <div key={i} className="h-80 animate-pulse rounded-2xl bg-card shadow-soft" />)}
+      actions={
+        page.event && !unavailable && (
           <>
-            <Button variant="outline" onClick={generateDays} disabled={needsSql}>
-              <Wand2 className="h-4 w-4" /> توليد الأيام من مدة الفعالية
+            <Button variant="outline" onClick={() => page.event && generateDays(page.event)} disabled={busy !== null} title="ننشئ يوماً لكل تاريخ بين بداية الفعالية ونهايتها">
+              {busy === "generate" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wand2 className="h-4 w-4" />} إنشاء الأيام تلقائياً
             </Button>
-            <Button onClick={addDay} disabled={needsSql}>
-              <Plus className="h-4 w-4" /> إضافة يوم
+            <Button onClick={() => page.event && addDay(page.event)} disabled={busy !== null}>
+              {busy === "add" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />} إضافة يوم
             </Button>
-          </>,
-        )}
-
-        {needsSql ? (
-          <div className="flex items-start gap-3 rounded-2xl bg-[#FDF3E3] p-4 text-sm text-[#9A5F12]">
-            <AlertTriangle className="mt-0.5 h-5 w-5 flex-shrink-0" />
-            <p>ميزة الأيام المتعددة تحتاج تنفيذ ملف SQL الخاص بها (<bdi dir="ltr">event_days</bdi>) في قاعدة البيانات أولاً.</p>
+          </>
+        )
+      }
+    >
+      {(event) =>
+        unavailable ? (
+          <div className="flex items-start gap-3 rounded-2xl bg-[#FDF3E3] p-4 text-sm leading-6 text-[#9A5F12]">
+            <AlertTriangle className="mt-0.5 h-5 w-5 flex-none" />
+            <p>تقسيم الفعالية إلى أيام غير مفعّل في حسابك حالياً. تواصل مع الدعم لتفعيله.</p>
           </div>
         ) : days.length === 0 ? (
           <div className="rounded-2xl bg-card shadow-soft">
             <EmptyState
               icon={CalendarDays}
               title="لا توجد أيام بعد"
-              description="اضغط «توليد الأيام من مدة الفعالية» وسننشئها تلقائياً من تاريخ البداية للنهاية"
-              action={<Button variant="soft" size="sm" onClick={generateDays}><Wand2 className="h-4 w-4" /> توليد الأيام من مدة الفعالية</Button>}
+              description="ننشئ يوماً لكل تاريخ بين بداية الفعالية ونهايتها، ثم تحدد فريق كل يوم وبواباته"
+              action={
+                <Button onClick={() => generateDays(event)} disabled={busy !== null}>
+                  {busy === "generate" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wand2 className="h-4 w-4" />} إنشاء الأيام تلقائياً
+                </Button>
+              }
             />
           </div>
         ) : (
           <>
-            {days.map(d => {
-              // روابط هذا اليوم — وأي بوابة غير مسندة له متاحة للإسناد (حتى لو تخدم أياماً أخرى)
-              const dayLinks = gateLinks.filter(l => l.event_day_id === d.id);
-              const dayGates = dayLinks
-                .map(l => ({ link: l, gate: gates.find(g => g.id === l.checkpoint_id) }))
-                .filter(x => x.gate) as { link: GateLink; gate: Gate }[];
-              const addableGates = gates.filter(g => !dayLinks.some(l => l.checkpoint_id === g.id));
-              const dayStaff = staff.filter(s => s.event_day_id === d.id);
+            {days.map((d) => {
+              // أي بوابة غير مسندة لهذا اليوم متاحة للإسناد، حتى لو كانت تخدم أياماً أخرى
+              const dayLinks = gateLinks.filter((l) => l.event_day_id === d.id);
+              const dayGates = dayLinks.flatMap((link) => {
+                const gate = gates.find((g) => g.id === link.checkpoint_id);
+                return gate ? [{ link, gate }] : [];
+              });
+              const addableGates = gates.filter((g) => !dayLinks.some((l) => l.checkpoint_id === g.id));
+              const dayStaff = staff.filter((s) => s.event_day_id === d.id);
+              const available = people.filter((p) => !dayStaff.some((s) => s.user_id === p.id));
+              const dirty = isDirty(d);
+              const saving = savingDay === d.id;
               return (
                 <Panel key={d.id} bodyClassName="space-y-4">
                   <div className="flex flex-wrap items-center gap-2.5">
                     <div className="flex min-w-0 basis-full items-center gap-2.5 sm:basis-auto">
-                      <span className="grid h-9 w-9 flex-none place-items-center rounded-[10px] bg-secondary text-sm font-bold text-primary">
-                        {d.day_number}
-                      </span>
+                      <span className="grid h-10 w-10 flex-none place-items-center rounded-[10px] bg-secondary text-sm font-bold text-primary">{d.day_number}</span>
                       <Input
                         value={d.title || ""}
-                        onChange={e => updateDayLocal(d.id, { title: e.target.value })}
-                        className="h-9 min-w-0 flex-1 font-semibold sm:w-52 sm:flex-none"
+                        onChange={(e) => updateDayLocal(d.id, { title: e.target.value })}
+                        className="min-w-0 flex-1 font-semibold sm:w-52 sm:flex-none"
                         placeholder={`اليوم ${d.day_number}`}
                         aria-label="عنوان اليوم"
                       />
@@ -301,15 +400,18 @@ const EventDays = () => {
                     <Input
                       type="date"
                       value={d.day_date}
-                      onChange={e => updateDayLocal(d.id, { day_date: e.target.value })}
-                      className="h-9 min-w-0 flex-1 sm:w-44 sm:flex-none"
+                      onChange={(e) => updateDayLocal(d.id, { day_date: e.target.value })}
+                      className="min-w-0 basis-full sm:w-44 sm:basis-auto"
                       aria-label="تاريخ اليوم"
                     />
-                    <div className="flex items-center gap-1.5 sm:ms-auto">
-                      <Button size="sm" variant="outline" onClick={() => saveDay(d)} disabled={savingDay === d.id}>
-                        {savingDay === d.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} حفظ
+                    <div className="flex basis-full items-center gap-1.5 sm:ms-auto sm:basis-auto">
+                      <span className="min-w-0 flex-1 sm:flex-none">
+                        {dirty && <StatusBadge tone="warning">تغييرات غير محفوظة</StatusBadge>}
+                      </span>
+                      <Button variant={dirty ? "default" : "outline"} onClick={() => saveDay(d)} disabled={!dirty || saving}>
+                        {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} حفظ
                       </Button>
-                      <Button size="icon" variant="ghost" className="h-9 w-9 text-destructive hover:text-destructive" onClick={() => removeDay(d)} aria-label="حذف اليوم">
+                      <Button size="icon" variant="ghost" className="flex-none text-destructive hover:text-destructive" onClick={() => removeDay(d)} aria-label={`حذف ${dayName(d)}`}>
                         <Trash2 className="h-4 w-4" />
                       </Button>
                     </div>
@@ -320,93 +422,161 @@ const EventDays = () => {
                     <div className="space-y-3 rounded-xl bg-muted/50 p-4">
                       <p className="text-sm font-semibold">فريق اليوم</p>
                       <div className="flex flex-wrap gap-2">
-                        {dayStaff.length === 0 && <span className="text-xs text-muted-foreground">لم يُعيَّن أحد بعد</span>}
-                        {dayStaff.map(s => (
-                          <span key={s.id} className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-card pe-1.5 ps-2.5 text-xs font-semibold">
-                            {nameOf(s.user_id)}
-                            <span className="font-normal text-muted-foreground">{ROLE_LABELS[s.role] || s.role}</span>
-                            <button type="button" onClick={() => removeStaff(s.id)} className="text-muted-foreground transition-colors hover:text-destructive" aria-label={`إزالة ${nameOf(s.user_id)}`}><X className="h-3.5 w-3.5" /></button>
+                        {dayStaff.length === 0 && <span className="text-xs leading-[18px] text-muted-foreground">لم يُضف أحد لهذا اليوم بعد</span>}
+                        {dayStaff.map((s) => (
+                          <span key={s.id} className={CHIP}>
+                            <span className="truncate">{nameOf(s.user_id)}</span>
+                            <span className="flex-none font-normal text-muted-foreground">{ROLE_LABELS[s.role] || s.role}</span>
+                            <button type="button" onClick={() => removeStaff(d, s)} className={CHIP_REMOVE} aria-label={`إزالة ${nameOf(s.user_id)} من فريق اليوم`}>
+                              <X className="h-3.5 w-3.5" />
+                            </button>
                           </span>
                         ))}
                       </div>
-                      <AddStaffRow candidates={candidates} onAdd={(uid, role) => addStaff(d.id, uid, role)} />
+                      <AddStaffRow people={available} noAccount={noAccount} adding={busy === `staff:${d.id}`} onAdd={(uid, role) => addStaff(d, uid, role)} />
+                      <p className="text-xs leading-[18px] text-muted-foreground">
+                        يظهر في القائمة من له حساب في نكفيك فقط. لإضافة غيره سجّله في{" "}
+                        <Link to="/dashboard/team" className="font-semibold text-primary hover:underline">إدارة الفريق</Link>
+                        {" "}بالبريد المسجل في حسابه، أو أضفه إلى{" "}
+                        <Link to={`/dashboard/events/${event.id}/staff`} className="font-semibold text-primary hover:underline">فريق الفعالية</Link>.
+                      </p>
                     </div>
 
                     {/* بوابات اليوم */}
                     <div className="space-y-3 rounded-xl bg-muted/50 p-4">
                       <p className="text-sm font-semibold">بوابات اليوم</p>
-                      {!linksSupported && (
-                        <p className="rounded-lg bg-[#FDF3E3] px-2.5 py-1.5 text-xs text-[#9A5F12]">
-                          نفّذ ملف SQL الخاص بتوزيع البوابات على الأيام لتفعيل هذا القسم
+                      {!linksSupported ? (
+                        <p className="rounded-lg bg-[#FDF3E3] px-3 py-2 text-xs leading-[18px] text-[#9A5F12]">
+                          توزيع البوابات على الأيام غير مفعّل في حسابك حالياً. تواصل مع الدعم لتفعيله.
                         </p>
-                      )}
-                      <div className="flex flex-wrap gap-2">
-                        {dayGates.length === 0 && <span className="text-xs text-muted-foreground">لا بوابات مسندة، والبوابات غير المسندة لأي يوم تعمل في كل الأيام</span>}
-                        {dayGates.map(({ link, gate }) => (
-                          <span key={link.id} className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-card pe-1.5 ps-2.5 text-xs font-semibold">
-                            {gate.name_ar}
-                            <span className="font-normal text-muted-foreground">{gate.checkpoint_type === "exit" ? "خروج" : "دخول"}</span>
-                            <button type="button" onClick={() => unlinkGate(link.id)} className="text-muted-foreground transition-colors hover:text-destructive" title="إزالة من هذا اليوم فقط" aria-label={`إزالة ${gate.name_ar} من هذا اليوم فقط`}><X className="h-3.5 w-3.5" /></button>
-                          </span>
-                        ))}
-                      </div>
-                      {linksSupported && addableGates.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-xs text-muted-foreground">اضغط للإسناد:</span>
-                          {addableGates.map(g => (
-                            <Button key={g.id} type="button" size="sm" variant="outline" className="h-7 gap-1 rounded-lg px-2 text-xs" onClick={() => linkGate(g.id, d.id)}>
-                              <Plus className="!size-3.5" /> {g.name_ar}
-                              <span className="font-normal text-muted-foreground">{g.checkpoint_type === "exit" ? "خروج" : "دخول"}</span>
-                            </Button>
-                          ))}
-                        </div>
+                      ) : gates.length === 0 ? (
+                        <p className="text-xs leading-[18px] text-muted-foreground">
+                          لا توجد بوابات لهذه الفعالية بعد. أضفها من{" "}
+                          <Link to={`/dashboard/events/${event.id}/checkpoints`} className="font-semibold text-primary hover:underline">تبويب البوابات</Link>.
+                        </p>
+                      ) : (
+                        <>
+                          <div className="flex flex-wrap gap-2">
+                            {dayGates.length === 0 && (
+                              <span className="text-xs leading-[18px] text-muted-foreground">لم تُسند بوابة لهذا اليوم. البوابات غير المسندة لأي يوم تعمل في كل الأيام.</span>
+                            )}
+                            {dayGates.map(({ link, gate }) => (
+                              <span key={link.id} className={CHIP}>
+                                <span className="truncate">{gate.name_ar}</span>
+                                <span className="flex-none font-normal text-muted-foreground">{GATE_TYPES[gate.checkpoint_type] || gate.checkpoint_type}</span>
+                                <button type="button" onClick={() => unlinkGate(link.id)} className={CHIP_REMOVE} aria-label={`إزالة ${gate.name_ar} من هذا اليوم فقط`}>
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                          {addableGates.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs leading-[18px] text-muted-foreground">أسند لهذا اليوم:</span>
+                              {addableGates.map((g) => (
+                                <Button
+                                  key={g.id}
+                                  type="button"
+                                  variant="outline"
+                                  className="h-10 gap-1 px-2.5 text-xs sm:h-8"
+                                  onClick={() => linkGate(g.id, d.id)}
+                                  disabled={busy === `gate:${d.id}:${g.id}`}
+                                >
+                                  <Plus className="!size-3.5" /> {g.name_ar}
+                                  <span className="font-normal text-muted-foreground">{GATE_TYPES[g.checkpoint_type] || g.checkpoint_type}</span>
+                                </Button>
+                              ))}
+                            </div>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
 
                   {/* التجهيزات اليومية */}
                   <div className="space-y-1.5">
-                    <Label htmlFor={`day-notes-${d.id}`}>التجهيزات اليومية</Label>
+                    <Label htmlFor={`day-notes-${d.id}`}>تجهيزات اليوم</Label>
                     <Textarea
                       id={`day-notes-${d.id}`}
                       rows={2}
                       value={d.notes || ""}
-                      onChange={e => updateDayLocal(d.id, { notes: e.target.value })}
+                      onChange={(e) => updateDayLocal(d.id, { notes: e.target.value })}
                       placeholder="تجهيز القاعة الرئيسية، فريق الضيافة، تشغيل الشاشات..."
-                      className="text-sm"
                     />
                   </div>
+
+                  {/* التعديل قد يكون في آخر البطاقة وزر الحفظ في أولها، فنكرر التنبيه هنا */}
+                  {dirty && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#FDF3E3] py-2 pe-2 ps-3.5">
+                      <p className="text-[13px] font-semibold leading-5 text-[#9A5F12]">عنوان اليوم أو تاريخه أو تجهيزاته لم تُحفظ بعد</p>
+                      <Button onClick={() => saveDay(d)} disabled={saving}>
+                        {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} حفظ اليوم
+                      </Button>
+                    </div>
+                  )}
                 </Panel>
               );
             })}
             <p className="text-xs leading-5 text-muted-foreground">
-              البوابة الواحدة يمكن إسنادها لعدة أيام معاً، والبوابات غير المسندة لأي يوم تعمل في كل الأيام. عمليات المسح تُسجل على اليوم المختار في شاشة تسجيل الحضور.
+              الفريق والبوابات تُحفظ فور إضافتها أو إزالتها، أما العنوان والتاريخ والتجهيزات فتُحفظ بزر «حفظ» في بطاقة اليوم.
+              البوابة الواحدة يمكن إسنادها لعدة أيام، وعمليات المسح تُسجَّل على اليوم المختار في شاشة تسجيل الحضور.
             </p>
           </>
-        )}
-      </div>
-    </DashboardLayout>
+        )
+      }
+    </EventPageShell>
   );
 };
 
-const AddStaffRow = ({ candidates, onAdd }: { candidates: Candidate[]; onAdd: (uid: string, role: string) => void }) => {
+interface AddStaffRowProps {
+  people: Person[];
+  noAccount: string[];
+  adding: boolean;
+  onAdd: (userId: string, role: string) => Promise<boolean>;
+}
+
+const AddStaffRow = ({ people, noAccount, adding, onAdd }: AddStaffRowProps) => {
   const [uid, setUid] = useState("");
   const [role, setRole] = useState("gate_staff");
+  // من أُضيف لليوم يخرج من القائمة، فلا يبقى مختاراً
+  const selected = people.some((p) => p.id === uid) ? uid : "";
+
+  if (people.length === 0 && noAccount.length === 0) {
+    return <p className="text-xs leading-[18px] text-muted-foreground">كل من لهم حساب مضافون لهذا اليوم.</p>;
+  }
+
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <Select value={uid} onValueChange={setUid}>
-        <SelectTrigger aria-label="اختر عضواً" className="h-9 min-w-[140px] flex-1"><SelectValue placeholder="اختر عضواً" /></SelectTrigger>
-        <SelectContent>{candidates.map(c => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}</SelectContent>
+      <Select value={selected} onValueChange={setUid}>
+        <SelectTrigger aria-label="اختر عضواً" className="min-w-[140px] flex-1 bg-card"><SelectValue placeholder="اختر عضواً" /></SelectTrigger>
+        <SelectContent>
+          {people.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}
+          {noAccount.map((name, i) => (
+            <SelectItem key={`no-account-${i}`} value={`no-account-${i}`} disabled>{name} (بلا حساب بعد)</SelectItem>
+          ))}
+        </SelectContent>
       </Select>
       <Select value={role} onValueChange={setRole}>
-        <SelectTrigger aria-label="الدور" className="h-9 w-36"><SelectValue /></SelectTrigger>
+        <SelectTrigger aria-label="الدور" className="w-36 flex-1 bg-card sm:flex-none"><SelectValue /></SelectTrigger>
         <SelectContent>{Object.entries(ROLE_LABELS).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}</SelectContent>
       </Select>
-      <Button size="sm" variant="outline" onClick={() => { onAdd(uid, role); setUid(""); }} disabled={!uid}>
-        <Plus className="h-4 w-4" /> إضافة
+      <Button
+        variant="outline"
+        disabled={!selected || adding}
+        onClick={async () => {
+          if (await onAdd(selected, role)) setUid("");
+        }}
+      >
+        {adding ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />} إضافة
       </Button>
     </div>
   );
 };
 
-export default EventDays;
+// تبديل الفعالية في الرابط يبدأ الصفحة من جديد، فلا تبقى بيانات فعالية تحت اسم أخرى
+const EventDaysPage = () => {
+  const { eventId } = useParams();
+  return <EventDays key={eventId} />;
+};
+
+export default EventDaysPage;

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { formatDate, formatDateFull, formatTime } from "@/lib/format";
 import { useParams, useSearchParams } from "react-router-dom";
 import { motion } from "framer-motion";
 import { QRCodeSVG } from "qrcode.react";
@@ -385,11 +386,11 @@ const RSVPConfirm = () => {
             <div className="space-y-3 text-sm text-muted-foreground text-right mb-8">
               <div className="flex items-center gap-2">
                 <Calendar className="w-4 h-4 text-primary flex-shrink-0" />
-                <span>{new Date(event!.start_date).toLocaleDateString("ar-SA", { year: "numeric", month: "long", day: "numeric", weekday: "long" })}</span>
+                <span>{formatDateFull(event!.start_date)}</span>
               </div>
               <div className="flex items-center gap-2">
                 <Clock className="w-4 h-4 text-primary flex-shrink-0" />
-                <span>{new Date(event!.start_date).toLocaleTimeString("ar-SA", { hour: "2-digit", minute: "2-digit" })}</span>
+                <span>{formatTime(event!.start_date)}</span>
               </div>
               <div className="flex items-center gap-2">
                 <MapPin className="w-4 h-4 text-primary flex-shrink-0" />
@@ -503,8 +504,8 @@ const RSVPConfirm = () => {
 
   // Confirmed view — premium downloadable invite card
   const rsvpUrl = `${window.location.origin}/rsvp/${guest?.rsvp_token}`;
-  const dateStr = new Date(event!.start_date).toLocaleDateString("ar-SA", { year: "numeric", month: "long", day: "numeric" });
-  const timeStr = new Date(event!.start_date).toLocaleTimeString("ar-SA", { hour: "2-digit", minute: "2-digit" });
+  const dateStr = formatDate(event!.start_date);
+  const timeStr = formatTime(event!.start_date);
 
   // Apply ticket-tier badge colors when available
   const tierColor = guestTicket?.badge_color || "#492C5A";

@@ -1,4 +1,4 @@
-import { Navigate } from "react-router-dom";
+import { Navigate, useLocation } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { useImpersonation } from "@/contexts/ImpersonationContext";
 import { useLanguage } from "@/contexts/LanguageContext";
@@ -17,6 +17,7 @@ const ProtectedRoute = ({ children, requiredAccountType, requireSuperAdmin, requ
   const { user, profile, organization, loading, isSuperAdmin } = useAuth();
   const { isImpersonating, impersonatedUser } = useImpersonation();
   const { t } = useLanguage();
+  const location = useLocation();
 
   if (loading) {
     return (
@@ -30,7 +31,9 @@ const ProtectedRoute = ({ children, requiredAccountType, requireSuperAdmin, requ
   }
 
   if (!user) {
-    return <Navigate to="/login" replace />;
+    // بعد الدخول يعود المستخدم إلى الصفحة التي قصدها (رابط من واتساب، أو جلسة انتهت)
+    const target = `${location.pathname}${location.search}`;
+    return <Navigate to={`/login?return=${encodeURIComponent(target)}`} replace />;
   }
 
   // Super admin requiring routes

@@ -38,7 +38,7 @@ const CTASection = ({ demo }: Props) => {
               </h2>
               <p className="mt-6 max-w-xl text-lg leading-[1.85] text-white/75">{closing.body}</p>
               <div className="mt-9 flex">
-                <Link to="/register" className={`${BTN_GOLD} w-full sm:w-auto`}>
+                <Link to="/register?as=host" className={`${BTN_GOLD} w-full sm:w-auto`}>
                   {closing.cta}
                 </Link>
               </div>

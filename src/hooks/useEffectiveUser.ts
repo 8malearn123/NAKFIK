@@ -25,6 +25,8 @@ interface EffectiveOrganization {
   iban?: string | null;
   bank_account_holder?: string | null;
   is_active?: boolean;
+  plan_scope?: string | null;
+  brand_color?: string | null;
 }
 
 /**
@@ -34,8 +36,10 @@ interface EffectiveOrganization {
 export function useEffectiveUser() {
   const { user, profile, organization } = useAuth();
   const { isImpersonating, impersonatedUser } = useImpersonation();
-  const [effectiveOrg, setEffectiveOrg] = useState<EffectiveOrganization | null>(organization);
-  const [loading, setLoading] = useState(false);
+  // أثناء «الدخول كمنظم» لا نعرض حساب الأدمن ولو لحظة: نبدأ فارغين وبحالة تحميل حتى تصل مؤسسة المنظم
+  const impersonatingOrganizer = isImpersonating && impersonatedUser?.account_type === "organizer";
+  const [effectiveOrg, setEffectiveOrg] = useState<EffectiveOrganization | null>(isImpersonating ? null : organization);
+  const [loading, setLoading] = useState(impersonatingOrganizer);
 
   useEffect(() => {
     if (!isImpersonating || !impersonatedUser) {
@@ -48,7 +52,8 @@ export function useEffectiveUser() {
       setLoading(true);
       supabase
         .from("organizations")
-        .select("id, name, owner_id")
+        // الصف كاملاً: اكتمال الملف والباقة يُقرآن من حساب المنظم نفسه لا من حساب الأدمن
+        .select("*")
         .eq("owner_id", impersonatedUser.id)
         .maybeSingle()
         .then(({ data }) => {

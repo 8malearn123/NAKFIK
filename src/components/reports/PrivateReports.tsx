@@ -198,6 +198,7 @@ const PrivateReports = ({ organizationId, orgName }: { organizationId?: string; 
   const perInv = useMemo(() => fInvs.map((i) => {
     const g = fGuests.filter((x) => x.invitation_id === i.id);
     return {
+      id: i.id,
       name: i.title,
       مدعوون: g.length,
       مؤكدون: g.filter((x) => x.rsvp_status === "confirmed").length,
@@ -222,7 +223,7 @@ const PrivateReports = ({ organizationId, orgName }: { organizationId?: string; 
     return {
       "المناسبة": i.title,
       "التاريخ": formatDate(i.event_date),
-      "الحالة": i.status === "active" ? "نشطة" : i.status === "cancelled" ? "ملغاة" : i.status === "draft" ? "مسودة" : i.status,
+      "الحالة": i.status === "active" ? "نشطة" : i.status === "cancelled" ? "ملغاة" : i.status === "draft" ? "موقوفة" : i.status,
       "المدعوون": g.length,
       "مؤكدون": confirmed,
       "معتذرون": declined,
@@ -337,7 +338,7 @@ const PrivateReports = ({ organizationId, orgName }: { organizationId?: string; 
     { icon: TrendingUp, label: "نسبة الاستجابة", value: `${stats.responseRate}%` },
   ];
 
-  const header = (actions?: React.ReactNode) => <PageHeader title="التقارير" description="أداء دعواتك الخاصة" actions={actions} />;
+  const header = (actions?: React.ReactNode) => <PageHeader title="التقارير" description="ردود مدعويك وحضورهم في كل مناسباتك" actions={actions} />;
 
   if (loading) {
     return (
@@ -355,9 +356,9 @@ const PrivateReports = ({ organizationId, orgName }: { organizationId?: string; 
         <div className="rounded-2xl bg-card shadow-soft">
           <EmptyState
             icon={Mail}
-            title="لا توجد دعوات خاصة بعد"
-            description="أنشئ أول دعوة لتظهر تقاريرها هنا"
-            action={<Button asChild size="sm"><Link to="/dashboard/invitations"><Plus className="w-4 h-4" /> إنشاء دعوة خاصة</Link></Button>}
+            title="لا توجد مناسبات بعد"
+            description="أنشئ مناسبتك الأولى لتظهر تقاريرها هنا"
+            action={<Button asChild size="sm"><Link to="/dashboard/invitations/new"><Plus className="w-4 h-4" /> مناسبة جديدة</Link></Button>}
           />
         </div>
       </div>
@@ -380,7 +381,6 @@ const PrivateReports = ({ organizationId, orgName }: { organizationId?: string; 
               <DropdownMenuItem onClick={exportCSV} className="cursor-pointer"><FileDown className="w-4 h-4" /> تصدير بصيغة CSV</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-          <Button asChild><Link to="/dashboard/invitations"><Plus className="w-4 h-4" /> دعوة جديدة</Link></Button>
         </>,
       )}
 
@@ -421,9 +421,9 @@ const PrivateReports = ({ organizationId, orgName }: { organizationId?: string; 
               {perInv.map((row) => {
                 const rate = percent(row.مؤكدون, row.مدعوون);
                 return (
-                  <div key={row.name}>
+                  <div key={row.id}>
                     <div className="mb-1.5 flex items-baseline justify-between gap-3 text-sm">
-                      <span className="truncate font-semibold">{row.name}</span>
+                      <Link to={`/dashboard/invitations/${row.id}`} className="truncate rounded-sm font-semibold hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{row.name}</Link>
                       <span className="whitespace-nowrap text-xs text-muted-foreground">{formatNumber(row.مؤكدون)} من {formatNumber(row.مدعوون)}، {formatPercent(rate)}</span>
                     </div>
                     <div className="h-2 overflow-hidden rounded-full bg-[#EFEDF2]">

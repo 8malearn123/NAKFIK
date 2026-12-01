@@ -1,291 +1,298 @@
-import { useState, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import DashboardLayout from "@/components/dashboard/DashboardLayout";
+import AccountNote from "@/components/account/AccountNote";
+import TeamMemberDialog from "@/components/account/TeamMemberDialog";
+import { findAccountId, teamPermissions, teamRoleLabel, type AccountLink, type TeamMember } from "@/components/account/teamRoles";
+import { useSettled } from "@/components/account/useSettled";
+import { confirmAction } from "@/components/app/ConfirmDialog";
 import EmptyState from "@/components/app/EmptyState";
+import ErrorState from "@/components/app/ErrorState";
 import PageHeader from "@/components/app/PageHeader";
 import Panel from "@/components/app/Panel";
 import StatusBadge from "@/components/app/StatusBadge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
-import { cn } from "@/lib/utils";
+import { useEffectiveUser } from "@/hooks/useEffectiveUser";
+import { useTerms } from "@/hooks/useTerms";
+import { describeError } from "@/lib/errors";
 import { toast } from "sonner";
-import { Users, Plus, Trash2, X } from "lucide-react";
+import { Link2, MoreHorizontal, Pencil, Plus, Trash2, Users } from "lucide-react";
 
-const roleLabels: Record<string, string> = {
-  admin: "مدير",
-  event_manager: "مدير فعاليات",
-  checkin_staff: "طاقم تسجيل الحضور",
-  reporter: "مراجع التقارير",
+// رسالة ما بعد الحفظ تقول صراحة هل رُبط العضو بحساب في نكفيك أم لا
+const LINK_NOTE: Record<AccountLink, string> = {
+  linked: "ورُبط بحسابه في نكفيك",
+  "no-account": "ولا يوجد حساب في نكفيك بهذا البريد بعد",
+  unchecked: "وتعذّر التحقق من حسابه الآن",
+  "not-needed": "",
 };
-
-const PERMISSIONS: { key: string; label: string; desc: string }[] = [
-  { key: "events.manage", label: "إدارة الفعاليات", desc: "إنشاء وتعديل وحذف الفعاليات" },
-  { key: "events.publish", label: "نشر الفعاليات", desc: "نشر أو إلغاء نشر الفعاليات" },
-  { key: "tickets.manage", label: "إدارة التذاكر", desc: "إدارة أنواع التذاكر والأسعار" },
-  { key: "checkin", label: "تسجيل الحضور", desc: "مسح QR وتسجيل دخول الحاضرين" },
-  { key: "guests.manage", label: "إدارة الضيوف", desc: "إضافة وتعديل قوائم الضيوف" },
-  { key: "reports.view", label: "عرض التقارير", desc: "الاطلاع على التقارير والإحصائيات" },
-  { key: "team.manage", label: "إدارة الفريق", desc: "إضافة وحذف أعضاء الفريق" },
-  { key: "settings.manage", label: "إدارة الإعدادات", desc: "تعديل إعدادات الجهة" },
-];
-
-const ROLE_PRESETS: Record<string, string[]> = {
-  admin: PERMISSIONS.map(p => p.key),
-  event_manager: ["events.manage", "events.publish", "tickets.manage", "guests.manage", "reports.view"],
-  checkin_staff: ["checkin"],
-  reporter: ["reports.view"],
-};
-
-interface Member {
-  id: string;
-  user_id: string | null;
-  role: string;
-  full_name?: string | null;
-  email?: string | null;
-  phone?: string | null;
-  permissions?: string[] | null;
-  invite_status?: string | null;
-  joined_at: string | null;
-}
 
 const Team = () => {
-  const { organization } = useAuth();
-  const [members, setMembers] = useState<Member[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [showAdd, setShowAdd] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const { user } = useAuth();
+  // عند «الدخول كالمنظم» يُعرض فريق المنظم نفسه لا فريق الأدمن
+  const { effectiveOrganization, loading: orgLoading } = useEffectiveUser();
+  const settled = useSettled();
+  const { privateOnly, theEvents, yourEvents } = useTerms();
+  const orgId = effectiveOrganization?.id ?? null;
 
-  const [fullName, setFullName] = useState("");
-  const [email, setEmail] = useState("");
-  const [phone, setPhone] = useState("");
-  const [role, setRole] = useState<keyof typeof ROLE_PRESETS>("event_manager");
-  const [permissions, setPermissions] = useState<string[]>(ROLE_PRESETS.event_manager);
+  const [members, setMembers] = useState<TeamMember[]>([]);
+  const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+  const [dialog, setDialog] = useState<{ open: boolean; member: TeamMember | null }>({ open: false, member: null });
+  const [checkingId, setCheckingId] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!organization) return;
-    loadMembers();
-  }, [organization]);
-
-  const loadMembers = async () => {
-    if (!organization) return;
-    const { data } = await supabase
+  const loadMembers = useCallback(async () => {
+    if (!orgId) return;
+    setState("loading");
+    const { data, error } = await supabase
       .from("team_members")
       .select("*")
-      .eq("organization_id", organization.id)
+      .eq("organization_id", orgId)
       .order("joined_at", { ascending: false });
-    setMembers((data || []) as Member[]);
-    setLoading(false);
-  };
-
-  const onRoleChange = (r: keyof typeof ROLE_PRESETS) => {
-    setRole(r);
-    setPermissions(ROLE_PRESETS[r] || []);
-  };
-
-  const togglePerm = (key: string) => {
-    setPermissions(p => p.includes(key) ? p.filter(x => x !== key) : [...p, key]);
-  };
-
-  const resetForm = () => {
-    setFullName(""); setEmail(""); setPhone("");
-    setRole("event_manager");
-    setPermissions(ROLE_PRESETS.event_manager);
-  };
-
-  const handleAdd = async () => {
-    if (!organization) return;
-    if (!fullName.trim()) { toast.error("الاسم مطلوب"); return; }
-    if (!phone.trim() || !/^\+9665\d{8}$/.test(phone.trim())) {
-      toast.error("رقم الجوال يجب أن يكون بصيغة +9665XXXXXXXX");
+    if (error) {
+      describeError(error);
+      setState("error");
       return;
     }
-    if (email && !/^\S+@\S+\.\S+$/.test(email)) {
-      toast.error("البريد الإلكتروني غير صحيح");
-      return;
-    }
-    setSaving(true);
-    const { error } = await supabase.from("team_members").insert({
-      organization_id: organization.id,
-      full_name: fullName.trim(),
-      email: email.trim() || null,
-      phone: phone.trim(),
-      role: role as any,
-      permissions,
-      invite_status: "pending",
-    } as any);
-    setSaving(false);
-    if (error) { toast.error("تعذّر إضافة العضو: " + error.message); return; }
-    toast.success("تم إضافة العضو بنجاح");
-    resetForm();
-    setShowAdd(false);
+    setMembers((data ?? []) as TeamMember[]);
+    setState("ready");
+  }, [orgId]);
+
+  useEffect(() => {
     loadMembers();
+  }, [loadMembers]);
+
+  const permissions = teamPermissions(privateOnly);
+  const permissionLabels = (m: TeamMember) =>
+    permissions.filter((p) => (m.permissions || []).includes(p.key)).map((p) => p.label);
+
+  const onSaved = (saved: TeamMember, info: { added: boolean; link: AccountLink }) => {
+    setMembers((prev) => (info.added ? [saved, ...prev] : prev.map((m) => (m.id === saved.id ? saved : m))));
+    const note = LINK_NOTE[info.link];
+    const base = info.added ? "أُضيف العضو إلى فريقك" : "حُفظت بيانات العضو";
+    toast.success(note ? `${base}، ${note}` : base);
   };
 
-  const removeMember = async (id: string) => {
-    const { error } = await supabase.from("team_members").delete().eq("id", id);
-    if (error) { toast.error("حدث خطأ أثناء الحذف"); return; }
-    setMembers(members.filter(m => m.id !== id));
-    toast.success("تم حذف العضو");
+  // بعد أن ينشئ العضو حسابه في نكفيك يربطه صاحب الفريق من هنا دون إعادة إدخال بياناته
+  const linkAccount = async (m: TeamMember) => {
+    if (!m.email || checkingId) return;
+    setCheckingId(m.id);
+    const account = await findAccountId(m.email);
+    if (account.failed) {
+      toast.error("تعذّر التحقق الآن. حاول مرة أخرى");
+    } else if (!account.id) {
+      toast.info("لا يوجد حساب في نكفيك بهذا البريد بعد. اطلب من العضو إنشاء حساب بالبريد نفسه");
+    } else if (members.some((x) => x.id !== m.id && x.user_id === account.id)) {
+      toast.error("صاحب هذا البريد مضاف في فريقك من قبل");
+    } else {
+      const { error } = await supabase.from("team_members").update({ user_id: account.id, invite_status: "accepted" }).eq("id", m.id);
+      if (error) toast.error(describeError(error, "تعذّر ربط العضو بحسابه. حاول مرة أخرى"));
+      else {
+        setMembers((prev) => prev.map((x) => (x.id === m.id ? { ...x, user_id: account.id, invite_status: "accepted" } : x)));
+        toast.success("رُبط العضو بحسابه في نكفيك");
+      }
+    }
+    setCheckingId(null);
   };
 
-  const header = (actions?: React.ReactNode) => (
-    <PageHeader title="إدارة الفريق" description="إضافة وإدارة أعضاء فريقك وصلاحياتهم" actions={actions} />
+  const removeMember = async (m: TeamMember) => {
+    const ok = await confirmAction({
+      title: m.full_name ? `حذف «${m.full_name}» من الفريق؟` : "حذف العضو من الفريق؟",
+      description: m.user_id && !privateOnly
+        ? "يُزال من قائمة فريقك. إن كان معيَّناً على بوابة فتعيينه يبقى حتى تغيّره إدارة نكفيك."
+        : "يُزال من قائمة فريقك، ويمكنك إضافته من جديد لاحقاً.",
+      confirmLabel: "حذف العضو",
+      destructive: true,
+    });
+    if (!ok) return;
+    const { error } = await supabase.from("team_members").delete().eq("id", m.id);
+    if (error) {
+      toast.error(describeError(error, "تعذّر حذف العضو. حاول مرة أخرى"));
+      return;
+    }
+    setMembers((prev) => prev.filter((x) => x.id !== m.id));
+    toast.success("حُذف العضو من الفريق");
+  };
+
+  const openAdd = () => setDialog({ open: true, member: null });
+  const addButton = (
+    <Button onClick={openAdd}>
+      <Plus className="h-4 w-4" /> إضافة عضو
+    </Button>
   );
 
-  if (loading) {
+  const avatar = (m: TeamMember) => (
+    <span className="grid h-10 w-10 flex-none place-items-center rounded-full bg-secondary text-sm font-bold text-primary">
+      {(m.full_name || m.email || "؟").trim().charAt(0).toUpperCase()}
+    </span>
+  );
+
+  // الربط بحساب يخص تعيين البوابات في الفعاليات العامة، فلا يظهر لحساب الدعوات الخاصة
+  const accountBadge = (m: TeamMember) =>
+    privateOnly ? null : m.user_id ? <StatusBadge tone="success">مرتبط بحساب</StatusBadge> : <StatusBadge>بلا حساب</StatusBadge>;
+
+  const chips = (m: TeamMember) => {
+    const labels = permissionLabels(m);
+    if (labels.length === 0) return <span className="text-xs text-muted-foreground">بلا صلاحيات محددة</span>;
     return (
-      <DashboardLayout>
-        <div className="space-y-6">
-          {header()}
-          <div className="h-72 animate-pulse rounded-2xl bg-card shadow-soft" />
-        </div>
-      </DashboardLayout>
+      <div className="flex flex-wrap gap-1">
+        {labels.map((label) => (
+          <span key={label} className="whitespace-nowrap rounded-md bg-muted px-2 py-0.5 text-xs leading-[18px] text-muted-foreground">{label}</span>
+        ))}
+      </div>
     );
-  }
+  };
+
+  const rowMenu = (m: TeamMember) => (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button size="icon" variant="ghost" className="flex-none text-muted-foreground" aria-label={`إجراءات ${m.full_name || "العضو"}`}>
+          <MoreHorizontal className="h-[18px] w-[18px]" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-52">
+        <DropdownMenuItem className="min-h-10" onClick={() => setDialog({ open: true, member: m })}>
+          <Pencil className="h-4 w-4" /> تعديل
+        </DropdownMenuItem>
+        {!privateOnly && !m.user_id && m.email && (
+          <DropdownMenuItem className="min-h-10" disabled={checkingId === m.id} onClick={() => linkAccount(m)}>
+            <Link2 className="h-4 w-4" /> ربط بحسابه في نكفيك
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem className="min-h-10 text-destructive focus:text-destructive" onClick={() => removeMember(m)}>
+          <Trash2 className="h-4 w-4" /> حذف
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
+  const body = () => {
+    if (!orgId) {
+      if (orgLoading || !settled) return <div className="h-72 animate-pulse rounded-2xl bg-card shadow-soft" />;
+      // حساب بلا جهة مرتبطة: نقولها صراحة بدل هيكل تحميل لا ينتهي
+      return (
+        <div className="rounded-2xl bg-card shadow-soft">
+          <EmptyState icon={Users} title="لم نجد حساباً منظِّماً مرتبطاً بك" description="تواصل مع الدعم لإكمال إعداد حسابك" />
+        </div>
+      );
+    }
+    if (state === "loading") return <div className="h-72 animate-pulse rounded-2xl bg-card shadow-soft" />;
+    if (state === "error") {
+      return (
+        <div className="rounded-2xl bg-card shadow-soft">
+          <ErrorState title="تعذّر تحميل أعضاء الفريق" onRetry={loadMembers} />
+        </div>
+      );
+    }
+    if (members.length === 0) {
+      return (
+        <div className="rounded-2xl bg-card shadow-soft">
+          <EmptyState
+            icon={Users}
+            title="لا يوجد أعضاء في الفريق"
+            description={`أضف من يساعدك في ${yourEvents} وحدّد دور كل واحد منهم`}
+            action={<Button variant="soft" onClick={openAdd}><Plus className="h-4 w-4" /> إضافة عضو</Button>}
+          />
+        </div>
+      );
+    }
+    return (
+      <Panel title="أعضاء الفريق" flush>
+        {/* الجوال: بطاقات متتالية والإجراءات في أول الصف، فلا يحتاج الوصول إليها تمريراً أفقياً */}
+        <ul className="divide-y divide-border border-t border-border md:hidden">
+          {members.map((m) => (
+            <li key={m.id} className="flex items-start gap-3 px-6 py-4">
+              {avatar(m)}
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div>
+                  <p className="font-semibold leading-[22px]">{m.full_name || "بدون اسم"}</p>
+                  <p className="text-xs leading-[18px] text-muted-foreground">{teamRoleLabel(m.role, privateOnly)}</p>
+                </div>
+                <div className="text-xs leading-[18px] text-muted-foreground">
+                  {m.phone && <p><bdi dir="ltr">{m.phone}</bdi></p>}
+                  {m.email && <p className="truncate"><bdi dir="ltr">{m.email}</bdi></p>}
+                </div>
+                {accountBadge(m)}
+                {chips(m)}
+              </div>
+              {rowMenu(m)}
+            </li>
+          ))}
+        </ul>
+
+        <div className="hidden md:block">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="ps-6">العضو</TableHead>
+                <TableHead>رقم الجوال</TableHead>
+                <TableHead>الدور</TableHead>
+                <TableHead>الصلاحيات</TableHead>
+                <TableHead className="pe-6"><span className="sr-only">إجراءات</span></TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {members.map((m) => (
+                <TableRow key={m.id}>
+                  <TableCell className="ps-6">
+                    <div className="flex items-center gap-3">
+                      {avatar(m)}
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <p className="whitespace-nowrap font-semibold leading-[22px]">{m.full_name || "بدون اسم"}</p>
+                          {accountBadge(m)}
+                        </div>
+                        {m.email && <p className="text-xs leading-[18px] text-muted-foreground"><bdi dir="ltr">{m.email}</bdi></p>}
+                      </div>
+                    </div>
+                  </TableCell>
+                  <TableCell className="whitespace-nowrap">{m.phone ? <bdi dir="ltr">{m.phone}</bdi> : "—"}</TableCell>
+                  <TableCell className="whitespace-nowrap">{teamRoleLabel(m.role, privateOnly)}</TableCell>
+                  <TableCell className="max-w-[320px]">{chips(m)}</TableCell>
+                  <TableCell className="pe-6 text-end">{rowMenu(m)}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      </Panel>
+    );
+  };
 
   return (
     <DashboardLayout>
       <div className="space-y-6">
-        {header(
-          <Button onClick={() => setShowAdd(!showAdd)} variant={showAdd ? "outline" : "default"}>
-            {showAdd ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
-            {showAdd ? "إلغاء" : "إضافة عضو"}
-          </Button>,
+        <PageHeader
+          title="إدارة الفريق"
+          description={`من يساعدك في ${yourEvents} وما دور كل واحد منهم`}
+          actions={orgId && state === "ready" && members.length > 0 ? addButton : undefined}
+        />
+
+        {orgId && (
+          <AccountNote className="rounded-2xl bg-card p-4 shadow-soft">
+            {privateOnly
+              ? "إضافة العضو تحفظ بياناته في قائمتك فقط. لا تُرسل له دعوة، ولا يدخل بها إلى حسابك."
+              : `لا تُرسل دعوة للعضو عند إضافته. إن كان له حساب في نكفيك بالبريد نفسه رُبط به وأمكن تعيينه على بوابات الدخول في ${theEvents}، وإلا بقي اسماً في قائمتك فقط.`}
+          </AccountNote>
         )}
 
-        {showAdd && (
-          <Panel title="إضافة عضو جديد" bodyClassName="space-y-6">
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="member-name">الاسم الكامل *</Label>
-                <Input id="member-name" value={fullName} onChange={e => setFullName(e.target.value)} placeholder="مثال: أحمد محمد" />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="member-phone">رقم الجوال *</Label>
-                <Input id="member-phone" value={phone} onChange={e => setPhone(e.target.value)} placeholder="+9665XXXXXXXX" dir="ltr" className="text-end" />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="member-email">البريد الإلكتروني (اختياري)</Label>
-                <Input id="member-email" value={email} onChange={e => setEmail(e.target.value)} placeholder="email@example.com" dir="ltr" className="text-end" />
-              </div>
-              <div className="space-y-1.5">
-                <Label>الدور الأساسي</Label>
-                <Select value={role} onValueChange={v => onRoleChange(v as keyof typeof ROLE_PRESETS)}>
-                  <SelectTrigger aria-label="الدور الأساسي"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    {Object.entries(roleLabels).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-
-            <div className="space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <p className="text-sm font-semibold">الصلاحيات المخصصة</p>
-                <Button type="button" variant="ghost" size="sm" className="text-primary" onClick={() => setPermissions(ROLE_PRESETS[role] || [])}>
-                  استعادة افتراضي الدور
-                </Button>
-              </div>
-              <div className="grid gap-2.5 sm:grid-cols-2">
-                {PERMISSIONS.map(p => (
-                  <label
-                    key={p.key}
-                    className={cn(
-                      "flex cursor-pointer items-start gap-3 rounded-xl p-3 transition-colors",
-                      permissions.includes(p.key) ? "bg-secondary" : "bg-muted/50 hover:bg-muted",
-                    )}
-                  >
-                    <Checkbox checked={permissions.includes(p.key)} onCheckedChange={() => togglePerm(p.key)} className="mt-0.5" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-sm font-semibold leading-5">{p.label}</span>
-                      <span className="block text-xs leading-[18px] text-muted-foreground">{p.desc}</span>
-                    </span>
-                  </label>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap gap-2.5">
-              <Button onClick={handleAdd} disabled={saving}>
-                <Plus className="h-4 w-4" />
-                {saving ? "جاري الإضافة..." : "إضافة العضو"}
-              </Button>
-              <Button variant="outline" onClick={() => { resetForm(); setShowAdd(false); }}>إلغاء</Button>
-            </div>
-          </Panel>
-        )}
-
-        {members.length === 0 ? (
-          <div className="rounded-2xl bg-card shadow-soft">
-            <EmptyState
-              icon={Users}
-              title="لا يوجد أعضاء في الفريق"
-              description="أضف أعضاء لمساعدتك في إدارة الفعاليات"
-              action={!showAdd ? <Button variant="soft" size="sm" onClick={() => setShowAdd(true)}><Plus className="h-4 w-4" /> إضافة عضو</Button> : undefined}
-            />
-          </div>
-        ) : (
-          <Panel title="أعضاء الفريق" flush>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="ps-6">العضو</TableHead>
-                  <TableHead>رقم الجوال</TableHead>
-                  <TableHead>الدور</TableHead>
-                  <TableHead>الصلاحيات</TableHead>
-                  <TableHead className="pe-6"><span className="sr-only">إجراءات</span></TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {members.map(m => (
-                  <TableRow key={m.id}>
-                    <TableCell className="ps-6">
-                      <div className="flex items-center gap-3">
-                        <span className="grid h-9 w-9 flex-none place-items-center rounded-full bg-secondary text-sm font-bold text-primary">
-                          {(m.full_name || m.email || "?").charAt(0).toUpperCase()}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <p className="whitespace-nowrap font-semibold leading-[22px]">{m.full_name || "بدون اسم"}</p>
-                            {m.invite_status === "pending" && <StatusBadge tone="warning">دعوة معلّقة</StatusBadge>}
-                          </div>
-                          {m.email && <p className="text-xs leading-[18px] text-muted-foreground"><bdi dir="ltr">{m.email}</bdi></p>}
-                        </div>
-                      </div>
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap">{m.phone ? <bdi dir="ltr">{m.phone}</bdi> : "—"}</TableCell>
-                    <TableCell className="whitespace-nowrap">{roleLabels[m.role] || m.role}</TableCell>
-                    <TableCell>
-                      {m.permissions && m.permissions.length > 0 ? (
-                        <div className="flex min-w-[200px] flex-wrap gap-1">
-                          {m.permissions.map(pk => {
-                            const p = PERMISSIONS.find(x => x.key === pk);
-                            return (
-                              <span key={pk} className="whitespace-nowrap rounded-md bg-muted px-2 py-0.5 text-xs leading-[18px] text-muted-foreground">
-                                {p?.label || pk}
-                              </span>
-                            );
-                          })}
-                        </div>
-                      ) : "—"}
-                    </TableCell>
-                    <TableCell className="pe-6 text-end">
-                      <Button variant="ghost" size="icon" onClick={() => removeMember(m.id)} className="h-9 w-9 text-destructive hover:text-destructive" aria-label="حذف العضو">
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </Panel>
-        )}
+        {body()}
       </div>
+
+      {orgId && (
+        <TeamMemberDialog
+          open={dialog.open}
+          member={dialog.member}
+          organizationId={orgId}
+          invitedBy={user?.id ?? null}
+          members={members}
+          privateOnly={privateOnly}
+          onOpenChange={(open) => setDialog((d) => ({ ...d, open }))}
+          onSaved={onSaved}
+        />
+      )}
     </DashboardLayout>
   );
 };

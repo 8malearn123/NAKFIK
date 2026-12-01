@@ -1,6 +1,9 @@
-import { useState, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { useLocation } from "react-router-dom";
 import AdminLayout from "@/components/admin/AdminLayout";
+import { eventStatus, loadErrorText } from "@/components/admin/labels";
 import DonutChart from "@/components/app/DonutChart";
+import ErrorState from "@/components/app/ErrorState";
 import PageHeader from "@/components/app/PageHeader";
 import Panel from "@/components/app/Panel";
 import StatCard from "@/components/app/StatCard";
@@ -16,99 +19,118 @@ const REGISTRATION_SERIES = [{ key: "value", label: "تسجيلات", color: CHA
 const CHART_TICK = { fontSize: 12, fill: "hsl(var(--muted-foreground))" };
 const NoData = () => <p className="py-12 text-center text-sm text-muted-foreground">لا توجد بيانات</p>;
 
+// نوع لا واجهة: مكوّن الرسم يقبل سجلاً مفتوح المفاتيح
+type NamedValue = { name: string; value: number };
+
 const Analytics = () => {
   const [stats, setStats] = useState({
     totalEvents: 0, publishedEvents: 0, totalRegistrations: 0,
     totalUsers: 0, totalOrganizers: 0, totalCheckedIn: 0,
   });
-  const [eventsByCategory, setEventsByCategory] = useState<any[]>([]);
-  const [eventsByStatus, setEventsByStatus] = useState<any[]>([]);
-  const [recentRegistrations, setRecentRegistrations] = useState<any[]>([]);
-  const [monthlyEvents, setMonthlyEvents] = useState<any[]>([]);
+  const [eventsByCategory, setEventsByCategory] = useState<NamedValue[]>([]);
+  const [eventsByStatus, setEventsByStatus] = useState<NamedValue[]>([]);
+  const [recentRegistrations, setRecentRegistrations] = useState<NamedValue[]>([]);
+  const [monthlyEvents, setMonthlyEvents] = useState<NamedValue[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    const results = await Promise.all([
+      supabase.from("events").select("id", { count: "exact", head: true }),
+      supabase.from("events").select("id", { count: "exact", head: true }).eq("status", "published"),
+      supabase.from("registrations").select("id", { count: "exact", head: true }),
+      supabase.from("profiles").select("id", { count: "exact", head: true }),
+      supabase.from("profiles").select("id", { count: "exact", head: true }).eq("account_type", "organizer"),
+      supabase.from("registrations").select("id", { count: "exact", head: true }).not("checked_in_at", "is", null),
+      supabase.from("events").select("category, status, created_at"),
+      supabase.from("registrations").select("registered_at").order("registered_at", { ascending: false }).limit(500),
+    ]);
+
+    // الأرقام لا تُعرض ناقصة: فشل أي استعلام يعرض حالة الخطأ بدل أصفار مضللة
+    const failed = results.find((r) => r.error);
+    if (failed) {
+      setLoadError(loadErrorText(failed.error));
+      setLoading(false);
+      return;
+    }
+    const [
+      { count: totalEvents },
+      { count: publishedEvents },
+      { count: totalRegistrations },
+      { count: totalUsers },
+      { count: totalOrganizers },
+      { count: totalCheckedIn },
+      { data: events },
+      { data: regs },
+    ] = results;
+
+    setStats({
+      totalEvents: totalEvents || 0,
+      publishedEvents: publishedEvents || 0,
+      totalRegistrations: totalRegistrations || 0,
+      totalUsers: totalUsers || 0,
+      totalOrganizers: totalOrganizers || 0,
+      totalCheckedIn: totalCheckedIn || 0,
+    });
+
+    // Events by category
+    const catMap: Record<string, string> = {
+      conference: "مؤتمر", workshop: "ورشة عمل", seminar: "ندوة", meetup: "لقاء", other: "أخرى",
+    };
+    const catCounts: Record<string, number> = {};
+    (events || []).forEach(e => { catCounts[e.category] = (catCounts[e.category] || 0) + 1; });
+    setEventsByCategory(Object.entries(catCounts).map(([k, v]) => ({ name: catMap[k] || k, value: v })));
+
+    // Events by status
+    const statusCounts: Record<string, number> = {};
+    (events || []).forEach(e => { statusCounts[e.status] = (statusCounts[e.status] || 0) + 1; });
+    setEventsByStatus(Object.entries(statusCounts).map(([k, v]) => ({ name: eventStatus(k).label, value: v })));
+
+    // Monthly events trend
+    const monthMap: Record<string, number> = {};
+    const monthNames = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"];
+    (events || []).forEach(e => {
+      const d = new Date(e.created_at);
+      const key = `${d.getFullYear()}-${String(d.getMonth()).padStart(2, "0")}`;
+      monthMap[key] = (monthMap[key] || 0) + 1;
+    });
+    const sortedMonths = Object.entries(monthMap).sort((a, b) => a[0].localeCompare(b[0])).slice(-6);
+    setMonthlyEvents(sortedMonths.map(([k, v]) => {
+      const m = parseInt(k.split("-")[1]);
+      return { name: monthNames[m], value: v };
+    }));
+
+    // Registration trend (last 7 days)
+    const dayMap: Record<string, number> = {};
+    const now = new Date();
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(now); d.setDate(d.getDate() - i);
+      dayMap[d.toISOString().split("T")[0]] = 0;
+    }
+    (regs || []).forEach(r => {
+      const day = r.registered_at?.split("T")[0];
+      if (day && day in dayMap) dayMap[day]++;
+    });
+    setRecentRegistrations(Object.entries(dayMap).map(([k, v]) => ({
+      name: formatDateShort(k),
+      value: v,
+    })));
+
+    setLoading(false);
+  }, []);
 
   useEffect(() => {
-    const load = async () => {
-      const [
-        { count: totalEvents },
-        { count: publishedEvents },
-        { count: totalRegistrations },
-        { count: totalUsers },
-        { count: totalOrganizers },
-        { count: totalCheckedIn },
-        { data: events },
-        { data: regs },
-      ] = await Promise.all([
-        supabase.from("events").select("id", { count: "exact", head: true }),
-        supabase.from("events").select("id", { count: "exact", head: true }).eq("status", "published"),
-        supabase.from("registrations").select("id", { count: "exact", head: true }),
-        supabase.from("profiles").select("id", { count: "exact", head: true }),
-        supabase.from("profiles").select("id", { count: "exact", head: true }).eq("account_type", "organizer"),
-        supabase.from("registrations").select("id", { count: "exact", head: true }).not("checked_in_at", "is", null),
-        supabase.from("events").select("category, status, created_at"),
-        supabase.from("registrations").select("registered_at").order("registered_at", { ascending: false }).limit(500),
-      ]);
-
-      setStats({
-        totalEvents: totalEvents || 0,
-        publishedEvents: publishedEvents || 0,
-        totalRegistrations: totalRegistrations || 0,
-        totalUsers: totalUsers || 0,
-        totalOrganizers: totalOrganizers || 0,
-        totalCheckedIn: totalCheckedIn || 0,
-      });
-
-      // Events by category
-      const catMap: Record<string, string> = {
-        conference: "مؤتمر", workshop: "ورشة عمل", seminar: "ندوة", meetup: "لقاء", other: "أخرى",
-      };
-      const catCounts: Record<string, number> = {};
-      (events || []).forEach(e => { catCounts[e.category] = (catCounts[e.category] || 0) + 1; });
-      setEventsByCategory(Object.entries(catCounts).map(([k, v]) => ({ name: catMap[k] || k, value: v })));
-
-      // Events by status
-      const statusMap: Record<string, string> = {
-        draft: "مسودة", pending_review: "قيد المراجعة", approved: "معتمدة",
-        published: "منشورة", rejected: "مرفوضة", cancelled: "ملغاة", completed: "منتهية",
-      };
-      const statusCounts: Record<string, number> = {};
-      (events || []).forEach(e => { statusCounts[e.status] = (statusCounts[e.status] || 0) + 1; });
-      setEventsByStatus(Object.entries(statusCounts).map(([k, v]) => ({ name: statusMap[k] || k, value: v })));
-
-      // Monthly events trend
-      const monthMap: Record<string, number> = {};
-      const monthNames = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"];
-      (events || []).forEach(e => {
-        const d = new Date(e.created_at);
-        const key = `${d.getFullYear()}-${String(d.getMonth()).padStart(2, "0")}`;
-        monthMap[key] = (monthMap[key] || 0) + 1;
-      });
-      const sortedMonths = Object.entries(monthMap).sort((a, b) => a[0].localeCompare(b[0])).slice(-6);
-      setMonthlyEvents(sortedMonths.map(([k, v]) => {
-        const m = parseInt(k.split("-")[1]);
-        return { name: monthNames[m], value: v };
-      }));
-
-      // Registration trend (last 7 days)
-      const dayMap: Record<string, number> = {};
-      const now = new Date();
-      for (let i = 6; i >= 0; i--) {
-        const d = new Date(now); d.setDate(d.getDate() - i);
-        dayMap[d.toISOString().split("T")[0]] = 0;
-      }
-      (regs || []).forEach(r => {
-        const day = r.registered_at?.split("T")[0];
-        if (day && day in dayMap) dayMap[day]++;
-      });
-      setRecentRegistrations(Object.entries(dayMap).map(([k, v]) => ({
-        name: formatDateShort(k),
-        value: v,
-      })));
-
-      setLoading(false);
-    };
     load();
-  }, []);
+  }, [load]);
+
+  // بطاقة «نسبة الرد» في لوحة التحكم تفتح الصفحة على قسم الدعوات مباشرة
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (loading || loadError || hash !== "#invitations") return;
+    document.getElementById("invitations")?.scrollIntoView({ block: "start" });
+  }, [loading, loadError, hash]);
 
   if (loading) {
     return (
@@ -127,13 +149,27 @@ const Analytics = () => {
     );
   }
 
+  if (loadError) {
+    return (
+      <AdminLayout>
+        <div className="space-y-6">
+          <PageHeader title="تحليلات المنصة" />
+          <div className="rounded-2xl bg-card shadow-soft">
+            <ErrorState description={loadError} onRetry={load} />
+          </div>
+        </div>
+      </AdminLayout>
+    );
+  }
+
+  // البطاقة تفتح قائمتها حيث توجد قائمة. التسجيلات والحضور لا صفحة لهما في لوحة الأدمن
   const kpis = [
-    { label: "إجمالي الفعاليات", value: stats.totalEvents, icon: Calendar },
-    { label: "فعاليات منشورة", value: stats.publishedEvents, icon: Eye },
+    { label: "إجمالي الفعاليات", value: stats.totalEvents, icon: Calendar, to: "/admin/events" },
+    { label: "فعاليات منشورة", value: stats.publishedEvents, icon: Eye, to: "/admin/events?status=published" },
     { label: "إجمالي التسجيلات", value: stats.totalRegistrations, icon: Ticket },
     { label: "تسجيل الحضور", value: stats.totalCheckedIn, icon: CheckCircle },
-    { label: "إجمالي المستخدمين", value: stats.totalUsers, icon: Users },
-    { label: "المنظمون", value: stats.totalOrganizers, icon: UserPlus },
+    { label: "إجمالي المستخدمين", value: stats.totalUsers, icon: Users, to: "/admin/users" },
+    { label: "المنظمون", value: stats.totalOrganizers, icon: UserPlus, to: "/admin/users?type=organizer" },
   ];
 
   return (
@@ -142,7 +178,7 @@ const Analytics = () => {
         <PageHeader title="تحليلات المنصة" />
 
         <div className="grid grid-cols-2 gap-3 sm:gap-6 xl:grid-cols-3">
-          {kpis.map((kpi) => <StatCard key={kpi.label} label={kpi.label} value={formatNumber(kpi.value)} icon={kpi.icon} />)}
+          {kpis.map((kpi) => <StatCard key={kpi.label} label={kpi.label} value={formatNumber(kpi.value)} icon={kpi.icon} to={kpi.to} />)}
         </div>
 
         <div className="grid gap-6 xl:grid-cols-3">
@@ -205,7 +241,7 @@ const Analytics = () => {
         </div>
 
         {/* إحصاءات الدعوات الخاصة على مستوى المنصة، بعرض الصفحة كاملاً */}
-        <section className="space-y-4">
+        <section id="invitations" className="scroll-mt-28 space-y-4">
           <div>
             <h2 className="text-[15px] font-bold leading-6">إحصاءات الدعوات الخاصة</h2>
             <p className="text-[13px] leading-5 text-muted-foreground">جميع الدعوات الخاصة عبر المنصة</p>

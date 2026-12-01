@@ -11,6 +11,7 @@ import ImpersonationBanner from "@/components/admin/ImpersonationBanner";
 import DemoModeBanner from "@/components/DemoModeBanner";
 import ProtectedRoute from "@/components/ProtectedRoute";
 import SoftUiScope from "@/components/app/SoftUiScope";
+import { ConfirmHost } from "@/components/app/ConfirmDialog";
 import Index from "./pages/Index";
 import EventsMarketplace from "./pages/EventsMarketplace";
 import Favorites from "./pages/Favorites";
@@ -75,6 +76,8 @@ import AdminServiceRequests from "./pages/admin/AdminServiceRequests";
 import AdminPartnerBrands from "./pages/admin/AdminPartnerBrands";
 import AdminFeaturedServices from "./pages/admin/AdminFeaturedServices";
 import PrivateInvitations from "./pages/dashboard/PrivateInvitations";
+import InvitationDetail from "./pages/dashboard/InvitationDetail";
+import InvitationEditor from "./pages/dashboard/InvitationEditor";
 import GuestLists from "./pages/dashboard/GuestLists";
 import PrivateInvitation from "./pages/PrivateInvitation";
 import AdminPrivateInvitations from "./pages/admin/AdminPrivateInvitations";
@@ -91,7 +94,9 @@ const App = () => (
         <ImpersonationProvider>
           <TooltipProvider>
             <Toaster />
-            <Sonner />
+            {/* أعلى الوسط: لا تغطي القائمة الجانبية ولا أشرطة الإجراءات أسفل الشاشة على الجوال */}
+            <Sonner position="top-center" dir="rtl" />
+            <ConfirmHost />
             <BrowserRouter>
               <SoftUiScope />
               <ImpersonationBanner />
@@ -100,7 +105,7 @@ const App = () => (
                 {/* Public */}
                 <Route path="/" element={<Index />} />
                 <Route path="/events" element={PUBLIC_EVENTS_ENABLED ? <EventsMarketplace /> : <Navigate to="/" replace />} />
-                <Route path="/favorites" element={<Favorites />} />
+                <Route path="/favorites" element={PUBLIC_EVENTS_ENABLED ? <Favorites /> : <Navigate to="/" replace />} />
                 <Route path="/events/:id" element={PUBLIC_EVENTS_ENABLED ? <EventDetail /> : <Navigate to="/" replace />} />
                 <Route path="/o/:id" element={<OrganizerProfile />} />
                 <Route path="/login" element={<Login />} />
@@ -163,6 +168,9 @@ const App = () => (
                 <Route path="/dashboard/services" element={<ProtectedRoute requiredAccountType="organizer"><ServiceMarket /></ProtectedRoute>} />
                 <Route path="/dashboard/discounts" element={<ProtectedRoute requiredAccountType="organizer"><PartnerDiscounts /></ProtectedRoute>} />
                 <Route path="/dashboard/invitations" element={<ProtectedRoute requiredAccountType="organizer" requiredScope="private"><PrivateInvitations /></ProtectedRoute>} />
+                <Route path="/dashboard/invitations/new" element={<ProtectedRoute requiredAccountType="organizer" requiredScope="private"><InvitationEditor /></ProtectedRoute>} />
+                <Route path="/dashboard/invitations/:id" element={<ProtectedRoute requiredAccountType="organizer" requiredScope="private"><InvitationDetail /></ProtectedRoute>} />
+                <Route path="/dashboard/invitations/:id/edit" element={<ProtectedRoute requiredAccountType="organizer" requiredScope="private"><InvitationEditor /></ProtectedRoute>} />
                 <Route path="/dashboard/guest-lists" element={<ProtectedRoute requiredAccountType="organizer" requiredScope="private"><GuestLists /></ProtectedRoute>} />
                 <Route path="/dashboard/certificates" element={<ProtectedRoute requiredAccountType="organizer"><FeatureComingSoon title="الشهادات" /></ProtectedRoute>} />
 
