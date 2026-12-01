@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import AdminLayout from "@/components/admin/AdminLayout";
+import { opsLoadError } from "@/components/admin/OpsPageHelpers";
 import EmptyState from "@/components/app/EmptyState";
+import ErrorState from "@/components/app/ErrorState";
 import PageHeader from "@/components/app/PageHeader";
 import Panel from "@/components/app/Panel";
 import StatCard from "@/components/app/StatCard";
@@ -10,8 +12,8 @@ import { CHART_COLORS } from "@/components/app/TrendChart";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { supabase } from "@/integrations/supabase/client";
-import { formatNumber, formatPercent } from "@/lib/format";
-import { Activity, AlertTriangle, Calendar, DoorOpen, ExternalLink, Gauge, Users } from "lucide-react";
+import { formatNumber, formatPercent, formatTime, formatTimeWithSeconds } from "@/lib/format";
+import { Activity, AlertTriangle, Calendar, ChevronLeft, DoorOpen, Gauge, Users } from "lucide-react";
 
 interface EventRow {
   id: string;
@@ -33,6 +35,11 @@ interface OrgRow {
   pct: number;
 }
 
+const DESCRIPTION = "نظرة شاملة على ضغط البوابات في كل الفعاليات النشطة، تتحدث كل 30 ثانية";
+
+// خارطة الفعالية تفتح داخل لوحة المنظم في الصفحة نفسها، وهذه الحالة تعيد زر الرجوع هناك إلى هذه الصفحة
+const BACK_HERE = { from: "/admin/heatmap" };
+
 const pressureBucket = (pct: number): { label: string; tone: StatusTone; bar: string } => {
   if (pct >= 90) return { label: "ممتلئ", tone: "danger", bar: CHART_COLORS.danger };
   if (pct >= 75) return { label: "ضغط عالٍ", tone: "warning", bar: CHART_COLORS.gold };
@@ -47,8 +54,19 @@ const criticalGatesLabel = (n: number) => {
   return `${formatNumber(n)} ${n <= 10 ? "بوابات حرجة" : "بوابة حرجة"}`;
 };
 
+const gatesLabel = (n: number) => {
+  if (n === 0) return "بلا بوابات";
+  if (n === 1) return "بوابة واحدة";
+  if (n === 2) return "بوابتان";
+  return `${formatNumber(n)} ${n <= 10 ? "بوابات" : "بوابة"}`;
+};
+
+// الدخول منسوباً إلى السعة في سطر واحد للهاتف
+const entriesLine = (scans: number, capacity: number) =>
+  capacity ? `دخول ${formatNumber(scans)} من ${formatNumber(capacity)}` : `دخول ${formatNumber(scans)}`;
+
 const Occupancy = ({ pct, bar }: { pct: number; bar: string }) => (
-  <div className="flex w-36 flex-col gap-1.5">
+  <div className="flex w-20 flex-col gap-1.5 sm:w-36">
     <b className="text-sm font-bold">{formatPercent(pct)}</b>
     <div className="h-1.5 overflow-hidden rounded-full bg-[#EFEDF2]">
       <div className="h-full rounded-full" style={{ width: `${pct}%`, background: bar }} />
@@ -59,30 +77,58 @@ const Occupancy = ({ pct, bar }: { pct: number; bar: string }) => (
 const AdminHeatmap = () => {
   const [events, setEvents] = useState<EventRow[]>([]);
   const [orgs, setOrgs] = useState<OrgRow[]>([]);
-  const [loading, setLoading] = useState(true);
+  // أول تحميل ناجح. بعده يبقى المعروض ظاهراً في أثناء التحديث الدوري حتى لو كانت القائمة فارغة
+  const [loaded, setLoaded] = useState(false);
+  const loadedRef = useRef(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  // عمليات الدخول أكثر مما يُحمَّل في طلب واحد، فالأعداد المعروضة أقل من الفعلية
+  const [scansTruncated, setScansTruncated] = useState(false);
 
   const load = useCallback(async () => {
-    setLoading(true);
-    // get active events (today or upcoming)
-    const { data: evts } = await supabase.from("events").select("id, title_ar, organization_id").in("status", ["published", "approved"] as any).order("start_date", { ascending: false }).limit(200);
-    const evtList = (evts as any) || [];
-    if (evtList.length === 0) { setEvents([]); setOrgs([]); setLoading(false); return; }
+    const fail = (error: unknown) => {
+      const message = opsLoadError(error);
+      // فشل التحديث الدوري لا يمسح المعروض، بل ينبّه إلى أنه لم يتحدث
+      if (loadedRef.current) setRefreshFailed(true);
+      else setLoadError(message);
+    };
+    const done = (rows: EventRow[], orgRows: OrgRow[], truncated: boolean) => {
+      setEvents(rows);
+      setOrgs(orgRows);
+      setScansTruncated(truncated);
+      loadedRef.current = true;
+      setLoaded(true);
+      setLoadError(null);
+      setRefreshFailed(false);
+      setUpdatedAt(new Date());
+    };
 
-    const eventIds = evtList.map((e: any) => e.id);
-    const orgIds = Array.from(new Set(evtList.map((e: any) => e.organization_id)));
+    // الفعاليات المنشورة أو المعتمدة
+    const { data: evts, error: evtsError } = await supabase.from("events").select("id, title_ar, organization_id").in("status", ["published", "approved"]).order("start_date", { ascending: false }).limit(200);
+    if (evtsError) return fail(evtsError);
+    const evtList = evts ?? [];
+    if (evtList.length === 0) return done([], [], false);
 
-    const [{ data: cps }, { data: sc }, { data: ogs }] = await Promise.all([
+    const eventIds = evtList.map((e) => e.id);
+    const orgIds = Array.from(new Set(evtList.map((e) => e.organization_id)));
+
+    const [cpsRes, scRes, ogsRes] = await Promise.all([
       supabase.from("checkpoints").select("id, event_id, capacity, is_active").in("event_id", eventIds),
-      supabase.from("scan_events").select("id, event_id, checkpoint_id, scan_type").in("event_id", eventIds).eq("scan_type", "entry").limit(10000),
-      supabase.from("organizations").select("id, name").in("id", orgIds as any),
+      supabase.from("scan_events").select("id, event_id, checkpoint_id, scan_type", { count: "exact" }).in("event_id", eventIds).eq("scan_type", "entry").limit(10000),
+      supabase.from("organizations").select("id, name").in("id", orgIds),
     ]);
+    const secondError = cpsRes.error || scRes.error || ogsRes.error;
+    if (secondError) return fail(secondError);
+    const cps = cpsRes.data ?? [];
+    const sc = scRes.data ?? [];
 
-    const orgMap = new Map(((ogs as any) || []).map((o: any) => [o.id, o.name]));
+    const orgMap = new Map((ogsRes.data ?? []).map((o) => [o.id, o.name]));
 
     // capacity by event
     const capByEvent = new Map<string, number>();
     const gatesByEvent = new Map<string, number>();
-    ((cps as any) || []).forEach((c: any) => {
+    cps.forEach((c) => {
       if (!c.is_active) return;
       capByEvent.set(c.event_id, (capByEvent.get(c.event_id) || 0) + (c.capacity || 0));
       gatesByEvent.set(c.event_id, (gatesByEvent.get(c.event_id) || 0) + 1);
@@ -91,21 +137,21 @@ const AdminHeatmap = () => {
     // scan counts per event + per gate (to find critical gates)
     const scanByEvent = new Map<string, number>();
     const scanByGate = new Map<string, number>();
-    ((sc as any) || []).forEach((s: any) => {
+    sc.forEach((s) => {
       scanByEvent.set(s.event_id, (scanByEvent.get(s.event_id) || 0) + 1);
       if (s.checkpoint_id) scanByGate.set(s.checkpoint_id, (scanByGate.get(s.checkpoint_id) || 0) + 1);
     });
 
     // per gate critical
     const criticalByEvent = new Map<string, number>();
-    ((cps as any) || []).forEach((c: any) => {
+    cps.forEach((c) => {
       if (!c.is_active || !c.capacity) return;
       const cnt = scanByGate.get(c.id) || 0;
       const pct = Math.round((cnt / c.capacity) * 100);
       if (pct >= 85) criticalByEvent.set(c.event_id, (criticalByEvent.get(c.event_id) || 0) + 1);
     });
 
-    const rows: EventRow[] = evtList.map((e: any) => {
+    const rows: EventRow[] = evtList.map((e) => {
       const cap = capByEvent.get(e.id) || 0;
       const sc = scanByEvent.get(e.id) || 0;
       const pct = cap > 0 ? Math.min(100, Math.round((sc / cap) * 100)) : 0;
@@ -113,7 +159,7 @@ const AdminHeatmap = () => {
         id: e.id,
         title_ar: e.title_ar,
         organization_id: e.organization_id,
-        org_name: orgMap.get(e.organization_id) as any,
+        org_name: orgMap.get(e.organization_id),
         totalCapacity: cap,
         totalScans: sc,
         pct,
@@ -121,8 +167,6 @@ const AdminHeatmap = () => {
         criticalGates: criticalByEvent.get(e.id) || 0,
       };
     }).sort((a: EventRow, b: EventRow) => b.pct - a.pct);
-
-    setEvents(rows);
 
     // organizer aggregates
     const oMap = new Map<string, OrgRow>();
@@ -134,8 +178,7 @@ const AdminHeatmap = () => {
       oMap.set(r.organization_id, cur);
     });
     const orgRows = Array.from(oMap.values()).map(o => ({ ...o, pct: o.totalCapacity > 0 ? Math.min(100, Math.round((o.totalScans / o.totalCapacity) * 100)) : 0 })).sort((a, b) => b.pct - a.pct);
-    setOrgs(orgRows);
-    setLoading(false);
+    done(rows, orgRows, (scRes.count ?? 0) > sc.length);
   }, []);
 
   useEffect(() => { load(); const i = setInterval(load, 30000); return () => clearInterval(i); }, [load]);
@@ -148,16 +191,23 @@ const AdminHeatmap = () => {
     return { totalEvents, totalScans, totalCap, critical, pct: totalCap > 0 ? Math.round((totalScans / totalCap) * 100) : 0 };
   }, [events]);
 
-  // التحديث الدوري كل 30 ثانية لا يخفي البيانات المعروضة
-  if (loading && events.length === 0) {
+  if (!loaded) {
     return (
       <AdminLayout>
         <div className="space-y-6">
-          <PageHeader title="الخارطة الحرارية للمنصة" description="…" />
-          <div className="grid grid-cols-2 gap-3 sm:gap-6 xl:grid-cols-5 max-xl:[&>:last-child]:col-span-2">
-            {[1, 2, 3, 4, 5].map((i) => <div key={i} className="h-[130px] animate-pulse rounded-2xl bg-card shadow-soft" />)}
-          </div>
-          <div className="h-80 animate-pulse rounded-2xl bg-card shadow-soft" />
+          <PageHeader title="الخارطة الحرارية للمنصة" description={DESCRIPTION} />
+          {loadError ? (
+            <div className="rounded-2xl bg-card shadow-soft">
+              <ErrorState description={loadError} onRetry={() => { setLoadError(null); load(); }} />
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 gap-3 sm:gap-6 xl:grid-cols-5 max-xl:[&>:last-child]:col-span-2">
+                {[1, 2, 3, 4, 5].map((i) => <div key={i} className="h-[130px] animate-pulse rounded-2xl bg-card shadow-soft" />)}
+              </div>
+              <div className="h-80 animate-pulse rounded-2xl bg-card shadow-soft" />
+            </>
+          )}
         </div>
       </AdminLayout>
     );
@@ -168,7 +218,19 @@ const AdminHeatmap = () => {
   return (
     <AdminLayout>
       <div className="space-y-6">
-        <PageHeader title="الخارطة الحرارية للمنصة" description="نظرة شاملة على ضغط البوابات عبر كل الفعاليات النشطة، تحديث كل 30 ثانية" />
+        <PageHeader
+          title="الخارطة الحرارية للمنصة"
+          description={
+            <>
+              {DESCRIPTION}.{" "}
+              {refreshFailed && updatedAt ? (
+                <span className="font-semibold text-[#B42F24]">تعذّر التحديث الأخير، والمعروض من الساعة {formatTime(updatedAt)}.</span>
+              ) : (
+                updatedAt && <span className="whitespace-nowrap">آخر تحديث {formatTimeWithSeconds(updatedAt)}.</span>
+              )}
+            </>
+          }
+        />
 
         <div className="grid grid-cols-2 gap-3 sm:gap-6 xl:grid-cols-5 max-xl:[&>:last-child]:col-span-2">
           <StatCard label="فعاليات نشطة" value={formatNumber(platformStats.totalEvents)} icon={Calendar} />
@@ -177,6 +239,12 @@ const AdminHeatmap = () => {
           <StatCard label="متوسط الإشغال" value={`${platformStats.pct}%`} icon={Gauge} />
           <StatCard label="فعاليات حرجة" value={formatNumber(platformStats.critical)} icon={AlertTriangle} />
         </div>
+
+        {scansTruncated && (
+          <p className="rounded-2xl bg-[#FDF3E3] px-5 py-3 text-[13px] leading-5 text-[#9A5F12]">
+            عمليات الدخول أكثر مما يُحمَّل دفعة واحدة، فأعداد الدخول ونسب الإشغال المعروضة أقل من الفعلية. افتح خارطة الفعالية لقراءة أدق.
+          </p>
+        )}
 
         {criticalEvents.length > 0 && (
           <Panel title="فعاليات حرجة">
@@ -191,7 +259,9 @@ const AdminHeatmap = () => {
                     <p className="truncate text-xs leading-[18px] text-muted-foreground">{e.org_name}</p>
                   </div>
                   <StatusBadge tone="danger">{criticalGatesLabel(e.criticalGates)}</StatusBadge>
-                  <Button asChild variant="outline" size="sm" className="ms-auto sm:ms-0"><Link to={`/dashboard/events/${e.id}/heatmap`}>فتح</Link></Button>
+                  <Button asChild variant="outline" size="sm" className="ms-auto h-10 sm:ms-0 sm:h-9">
+                    <Link to={`/dashboard/events/${e.id}/heatmap`} state={BACK_HERE} aria-label={`فتح خارطة ${e.title_ar}`}>فتح</Link>
+                  </Button>
                 </div>
               ))}
             </div>
@@ -203,6 +273,7 @@ const AdminHeatmap = () => {
             <EmptyState
               icon={Activity}
               title="لا توجد فعاليات نشطة"
+              description="تظهر هنا الفعاليات المنشورة أو المعتمدة مع ضغط بواباتها."
               action={<Button asChild size="sm" variant="outline"><Link to="/admin/events">عرض جميع الفعاليات</Link></Button>}
             />
           ) : (
@@ -210,12 +281,12 @@ const AdminHeatmap = () => {
               <TableHeader>
                 <TableRow>
                   <TableHead className="ps-6">الفعالية</TableHead>
-                  <TableHead>البوابات</TableHead>
-                  <TableHead>الدخول</TableHead>
-                  <TableHead>السعة</TableHead>
-                  <TableHead>الإشغال</TableHead>
-                  <TableHead>الحالة</TableHead>
-                  <TableHead className="pe-6"><span className="sr-only">عرض</span></TableHead>
+                  <TableHead className="hidden sm:table-cell">البوابات</TableHead>
+                  <TableHead className="hidden sm:table-cell">الدخول</TableHead>
+                  <TableHead className="hidden sm:table-cell">السعة</TableHead>
+                  <TableHead className="px-2 sm:px-4">الإشغال</TableHead>
+                  <TableHead className="hidden sm:table-cell">الحالة</TableHead>
+                  <TableHead className="pe-4 ps-0 sm:pe-6 sm:ps-4"><span className="sr-only">عرض</span></TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -223,23 +294,34 @@ const AdminHeatmap = () => {
                   const pb = pressureBucket(e.pct);
                   return (
                     <TableRow key={e.id}>
-                      <TableCell className="whitespace-nowrap ps-6">
-                        <p className="font-semibold leading-[22px]">{e.title_ar}</p>
-                        <p className="text-xs leading-[18px] text-muted-foreground">{e.org_name}</p>
+                      <TableCell className="ps-6">
+                        <p className="font-semibold leading-[22px] sm:whitespace-nowrap">{e.title_ar}</p>
+                        <p className="text-xs leading-[18px] text-muted-foreground sm:whitespace-nowrap">{e.org_name}</p>
+                        {/* على الهاتف تُطوى البوابات والدخول والحالة تحت اسم الفعالية ليبقى زر العرض ظاهراً */}
+                        <div className="mt-1.5 space-y-1 text-xs leading-[18px] text-muted-foreground sm:hidden">
+                          <p>{gatesLabel(e.gates)}، {entriesLine(e.totalScans, e.totalCapacity)}</p>
+                          <div className="flex flex-wrap gap-1.5">
+                            <StatusBadge tone={pb.tone}>{pb.label}</StatusBadge>
+                            {e.criticalGates > 0 && <StatusBadge tone="danger">{formatNumber(e.criticalGates)} حرجة</StatusBadge>}
+                          </div>
+                        </div>
                       </TableCell>
-                      <TableCell className="whitespace-nowrap">
+                      <TableCell className="hidden whitespace-nowrap sm:table-cell">
                         <span className="flex items-center gap-2">
                           {formatNumber(e.gates)}
                           {e.criticalGates > 0 && <StatusBadge tone="danger">{formatNumber(e.criticalGates)} حرجة</StatusBadge>}
                         </span>
                       </TableCell>
-                      <TableCell>{formatNumber(e.totalScans)}</TableCell>
-                      <TableCell className="text-muted-foreground">{e.totalCapacity ? formatNumber(e.totalCapacity) : "—"}</TableCell>
-                      <TableCell><Occupancy pct={e.pct} bar={pb.bar} /></TableCell>
-                      <TableCell><StatusBadge tone={pb.tone}>{pb.label}</StatusBadge></TableCell>
-                      <TableCell className="pe-6 text-end">
-                        <Button asChild size="sm" variant="ghost">
-                          <Link to={`/dashboard/events/${e.id}/heatmap`}>عرض <ExternalLink className="h-3.5 w-3.5" /></Link>
+                      <TableCell className="hidden sm:table-cell">{formatNumber(e.totalScans)}</TableCell>
+                      <TableCell className="hidden text-muted-foreground sm:table-cell">{e.totalCapacity ? formatNumber(e.totalCapacity) : "—"}</TableCell>
+                      <TableCell className="px-2 sm:px-4"><Occupancy pct={e.pct} bar={pb.bar} /></TableCell>
+                      <TableCell className="hidden sm:table-cell"><StatusBadge tone={pb.tone}>{pb.label}</StatusBadge></TableCell>
+                      <TableCell className="pe-4 ps-0 text-end sm:pe-6 sm:ps-4">
+                        <Button asChild size="sm" variant="ghost" className="h-10 w-10 px-0 sm:h-9 sm:w-auto sm:px-3">
+                          <Link to={`/dashboard/events/${e.id}/heatmap`} state={BACK_HERE} aria-label={`عرض خارطة ${e.title_ar}`}>
+                            <span className="hidden sm:inline">عرض</span>
+                            <ChevronLeft className="h-4 w-4" />
+                          </Link>
                         </Button>
                       </TableCell>
                     </TableRow>
@@ -257,18 +339,21 @@ const AdminHeatmap = () => {
                 <TableRow>
                   <TableHead className="ps-6">المنظِّم</TableHead>
                   <TableHead>فعاليات نشطة</TableHead>
-                  <TableHead>الدخول</TableHead>
-                  <TableHead>السعة</TableHead>
+                  <TableHead className="hidden sm:table-cell">الدخول</TableHead>
+                  <TableHead className="hidden sm:table-cell">السعة</TableHead>
                   <TableHead className="pe-6">متوسط الإشغال</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {orgs.map(o => (
                   <TableRow key={o.organization_id}>
-                    <TableCell className="whitespace-nowrap ps-6 font-semibold">{o.org_name}</TableCell>
+                    <TableCell className="ps-6">
+                      <p className="font-semibold sm:whitespace-nowrap">{o.org_name}</p>
+                      <p className="text-xs leading-[18px] text-muted-foreground sm:hidden">{entriesLine(o.totalScans, o.totalCapacity)}</p>
+                    </TableCell>
                     <TableCell>{formatNumber(o.events)}</TableCell>
-                    <TableCell>{formatNumber(o.totalScans)}</TableCell>
-                    <TableCell className="text-muted-foreground">{o.totalCapacity ? formatNumber(o.totalCapacity) : "—"}</TableCell>
+                    <TableCell className="hidden sm:table-cell">{formatNumber(o.totalScans)}</TableCell>
+                    <TableCell className="hidden text-muted-foreground sm:table-cell">{o.totalCapacity ? formatNumber(o.totalCapacity) : "—"}</TableCell>
                     <TableCell className="pe-6"><Occupancy pct={o.pct} bar={pressureBucket(o.pct).bar} /></TableCell>
                   </TableRow>
                 ))}

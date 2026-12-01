@@ -25,6 +25,10 @@ export interface EventHealth {
 
 const clamp01 = (n: number) => Math.min(1, Math.max(0, n));
 
+// حدود المراجعة، يقرؤها معالج الإنشاء وصفحة التعديل حتى لا تختلف الرسائل عن القاعدة
+export const MIN_TITLE_LENGTH = 3;
+export const MIN_DESCRIPTION_LENGTH = 30;
+
 export const computeEventHealth = (i: EventHealthInput): EventHealth => {
   // نسبة بيع التذاكر (المقاعد المشغولة من السعة)
   const salesRatio = i.capacity && i.capacity > 0
@@ -36,7 +40,7 @@ export const computeEventHealth = (i: EventHealthInput): EventHealth => {
 
   // اكتمال بيانات الفعالية (5 عناصر)
   const completenessChecks = [
-    !!i.description && i.description.trim().length >= 30,
+    !!i.description && i.description.trim().length >= MIN_DESCRIPTION_LENGTH,
     !!i.coverImage,
     i.hasLocation,
     i.ticketsCount > 0,
@@ -109,7 +113,7 @@ export const computeEventReadiness = (i: ReadinessInput): EventReadiness => {
       key: "title",
       label: "عنوان الفعالية",
       missingLabel: "عنوان الفعالية غير مضاف",
-      done: !!i.title && i.title.trim().length >= 3,
+      done: !!i.title && i.title.trim().length >= MIN_TITLE_LENGTH,
     },
     {
       key: "date",
@@ -120,8 +124,8 @@ export const computeEventReadiness = (i: ReadinessInput): EventReadiness => {
     {
       key: "description",
       label: "الوصف",
-      missingLabel: "الوصف غير مكتمل (30 حرفاً على الأقل)",
-      done: !!i.description && i.description.trim().length >= 30,
+      missingLabel: `الوصف غير مكتمل (${MIN_DESCRIPTION_LENGTH} حرفاً على الأقل)`,
+      done: !!i.description && i.description.trim().length >= MIN_DESCRIPTION_LENGTH,
     },
     {
       key: "cover",

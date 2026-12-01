@@ -43,6 +43,11 @@ export const ar = {
     attendee: "حاضر",
     registered: "مسجّل",
     lang: "EN",
+    retry: "إعادة المحاولة",
+    viewEvent: "عرض الفعالية",
+    undo: "تراجع",
+    loadErrorTitle: "تعذّر تحميل البيانات",
+    loadErrorDesc: "تحقق من اتصالك بالإنترنت ثم حاول مرة أخرى.",
   },
 
   // Navbar
@@ -65,6 +70,11 @@ export const ar = {
     myNetwork: "شبكتي",
     notifications: "الإشعارات",
     logout: "تسجيل الخروج",
+    myCards: "بطاقاتي",
+    favorites: "المفضلة",
+    account: "حسابي",
+    cardPaused: "موقوفة",
+    unreadDot: "لديك إشعارات غير مقروءة",
   },
   badges: {
     new: "جديد",
@@ -79,6 +89,7 @@ export const ar = {
     title: "الإشعارات الواردة",
     markAllRead: "تعيين الكل كمقروء",
     unreadLabel: "غير مقروء",
+    markFailed: "تعذّر تحديث الإشعارات",
   },
   notFound: {
     title: "الصفحة غير موجودة",

@@ -1,12 +1,16 @@
 // قاموس صفحة الإعدادات — Settings page dictionary (namespace: pgSettings)
+// المفاتيح المنتهية بـ Private صياغة حساب الدعوات الخاصة: شخص يقيم مناسبة، لا شركة.
 export const settingsDict = {
   ar: {
     // Header
     pageTitle: "إعدادات الحساب والشركة",
     pageSubtitle: "إدارة هوية شركتك وبياناتها الاحترافية",
+    pageTitlePrivate: "إعدادات الحساب",
+    pageSubtitlePrivate: "اسم حسابك وبيانات التواصل معك",
 
     // Tabs
     tabCompany: "هوية الشركة",
+    tabCompanyPrivate: "الجهة الداعية",
     tabContact: "الاتصال والروابط",
     tabBank: "البنك والفوترة",
     tabLegal: "السياسات",
@@ -14,13 +18,20 @@ export const settingsDict = {
     tabNotifications: "الإشعارات",
 
     // Toasts
-    toastProfileSaveError: "خطأ في حفظ الملف الشخصي",
+    toastProfileSaveError: "تعذّر حفظ الملف الشخصي. حاول مرة أخرى",
     toastChangesSaved: "تم حفظ التغييرات",
-    toastNoOrganization: "لا توجد منظمة مرتبطة بحسابك",
-    toastOrgSaveError: "خطأ في حفظ بيانات الشركة",
+    toastNoOrganization: "لم نجد حساباً منظِّماً مرتبطاً بك. تواصل مع الدعم",
+    toastOrgSaveError: "تعذّر حفظ البيانات. حاول مرة أخرى",
     toastOrgSaved: "تم حفظ بيانات الشركة",
-    toastImageUploadFailed: "فشل رفع الصورة",
-    toastImageUploaded: "تم رفع الصورة — لا تنسَ الحفظ",
+    toastOrgSavedPrivate: "تم حفظ بياناتك",
+    toastImageUploadFailed: "تعذّر رفع الصورة. حاول مرة أخرى",
+    toastImageUploaded: "رُفعت الصورة. اضغط حفظ لتثبيتها",
+    toastImageNotImage: "اختر ملف صورة",
+    toastFixTab: "راجع الحقول المطلوبة في «{tab}»",
+
+    // Missing organization
+    noOrganizationTitle: "لم نجد حساباً منظِّماً مرتبطاً بك",
+    noOrganizationHint: "تواصل مع الدعم لإكمال إعداد حسابك",
 
     // Company identity
     visualIdentity: "الهوية البصرية",
@@ -29,16 +40,30 @@ export const settingsDict = {
     changeCover: "تغيير الغلاف",
     companyLogo: "شعار الشركة",
     changeLogo: "تغيير الشعار",
+    uploadLogo: "رفع شعار",
+    removeLogo: "إزالة",
+    uploading: "جارٍ الرفع...",
     brandColor: "اللون الأساسي للهوية",
     brandColorHint: "يستخدم في صفحات فعالياتك العامة",
     companyInfo: "بيانات الشركة",
-    companyName: "اسم الشركة *",
+    companyName: "اسم الشركة",
     commercialRegister: "رقم السجل التجاري",
     taxNumber: "الرقم الضريبي",
     hqAddress: "عنوان المقر",
     hqAddressPlaceholder: "المدينة، الحي، الشارع",
     companyBio: "نبذة عن الشركة",
     companyBioPlaceholder: "وصف تعريفي يظهر في صفحاتك العامة...",
+
+    // Private host (حساب الدعوات الخاصة)
+    hostPanel: "الاسم والشعار",
+    hostName: "اسم العائلة أو الجهة الداعية",
+    hostNamePlaceholder: "مثال: عائلة الأحمد",
+    hostNameHint: "اسم حسابك في نكفيك. اسم المضيف على بطاقة الدعوة تكتبه عند إنشاء كل دعوة.",
+    hostLogo: "الشعار (اختياري)",
+    hostLogoHint: "يُحفظ مع حسابك. شكل بطاقة الدعوة تختاره عند إنشاء كل دعوة.",
+    hostContact: "بيانات التواصل",
+    hostPhone: "جوال التواصل",
+    hostEmail: "البريد الإلكتروني للتواصل",
 
     // Save buttons
     saving: "جارٍ الحفظ...",
@@ -86,28 +111,56 @@ export const settingsDict = {
     fullName: "الاسم الكامل",
     mobileNumber: "رقم الجوال",
     email: "البريد الإلكتروني",
+    emailHint: "بريد تسجيل الدخول، وتغييره غير متاح من هذه الصفحة.",
     shortBio: "نبذة مختصرة",
+    profileViewOnly: "تتصفح حساب المنظّم. تعديل الملف الشخصي متاح لصاحب الحساب نفسه.",
 
     // Notifications
+    notificationsNote: "تُحفظ اختياراتك على هذا الجهاز، ولا تغيّر بعدُ ما يصلك من إشعارات.",
+    notificationsViewOnly: "تتصفح حساب المنظّم. اختيارات الإشعارات تُحفظ على جهاز صاحب الحساب ولا تُعدَّل من هنا.",
+    toastPrefsSaveError: "تعذّر حفظ الاختيار على هذا الجهاز",
     emailNotifications: "إشعارات البريد",
     newRegistration: "تسجيل جديد",
     newRegistrationDesc: "عند تسجيل حاضر جديد",
+    newRegistrationPrivate: "رد جديد على الدعوة",
+    newRegistrationDescPrivate: "عند تأكيد مدعو حضوره أو اعتذاره",
     eventReminder: "تذكير بالفعالية",
     eventReminderDesc: "تذكير قبل 24 ساعة",
+    eventReminderPrivate: "تذكير بالمناسبة",
+    eventReminderDescPrivate: "تذكير قبل 24 ساعة",
     weeklyReport: "تقرير أسبوعي",
     weeklyReportDesc: "ملخص أداء فعالياتك",
+    weeklyReportPrivate: "ملخص أسبوعي",
+    weeklyReportDescPrivate: "ملخص ردود المدعوين في مناسباتك",
     appNotifications: "إشعارات التطبيق",
     pushNewRegistrationDesc: "إشعار فوري عند كل تسجيل",
+    pushNewRegistrationDescPrivate: "إشعار فوري عند كل رد",
     eventUpdates: "تحديثات الفعالية",
     eventUpdatesDesc: "عند تغيير حالة الفعالية",
+    eventUpdatesPrivate: "تحديثات المناسبة",
+    eventUpdatesDescPrivate: "عند تغيير موعد المناسبة أو حالتها",
+
+    // Validation
+    errNameRequired: "اكتب اسم الشركة",
+    errNameRequiredPrivate: "اكتب اسم العائلة أو الجهة الداعية",
+    errEmailInvalid: "البريد الإلكتروني غير صحيح",
+    errPhoneInvalid: "رقم الجوال غير صحيح. مثال: 0501234567",
+    errBankNameRequired: "اكتب اسم البنك",
+    errHolderRequired: "اكتب اسم صاحب الحساب",
+    errIbanRequired: "اكتب رقم الآيبان",
+    errIbanInvalid: "رقم الآيبان يبدأ بـ SA ويتكوّن من 24 خانة",
+    errFullNameRequired: "اكتب اسمك",
   },
   en: {
     // Header
     pageTitle: "Account & Company Settings",
     pageSubtitle: "Manage your company's identity and professional information",
+    pageTitlePrivate: "Account Settings",
+    pageSubtitlePrivate: "Your account name and how to reach you",
 
     // Tabs
     tabCompany: "Company Identity",
+    tabCompanyPrivate: "Host",
     tabContact: "Contact & Links",
     tabBank: "Bank & Billing",
     tabLegal: "Policies",
@@ -115,13 +168,20 @@ export const settingsDict = {
     tabNotifications: "Notifications",
 
     // Toasts
-    toastProfileSaveError: "Error saving profile",
+    toastProfileSaveError: "Could not save your profile. Please try again",
     toastChangesSaved: "Changes saved",
-    toastNoOrganization: "No organization is linked to your account",
-    toastOrgSaveError: "Error saving company information",
+    toastNoOrganization: "We could not find an organizer account linked to you. Please contact support",
+    toastOrgSaveError: "Could not save. Please try again",
     toastOrgSaved: "Company information saved",
-    toastImageUploadFailed: "Image upload failed",
-    toastImageUploaded: "Image uploaded — don't forget to save",
+    toastOrgSavedPrivate: "Your details were saved",
+    toastImageUploadFailed: "Could not upload the image. Please try again",
+    toastImageUploaded: "Image uploaded. Press save to keep it",
+    toastImageNotImage: "Choose an image file",
+    toastFixTab: "Check the required fields in \"{tab}\"",
+
+    // Missing organization
+    noOrganizationTitle: "We could not find an organizer account linked to you",
+    noOrganizationHint: "Contact support to finish setting up your account",
 
     // Company identity
     visualIdentity: "Visual Identity",
@@ -130,16 +190,30 @@ export const settingsDict = {
     changeCover: "Change Cover",
     companyLogo: "Company Logo",
     changeLogo: "Change Logo",
+    uploadLogo: "Upload logo",
+    removeLogo: "Remove",
+    uploading: "Uploading...",
     brandColor: "Primary Brand Color",
     brandColorHint: "Used on your public event pages",
     companyInfo: "Company Information",
-    companyName: "Company Name *",
+    companyName: "Company Name",
     commercialRegister: "Commercial Registration Number",
     taxNumber: "Tax Number",
     hqAddress: "Headquarters Address",
     hqAddressPlaceholder: "City, district, street",
     companyBio: "About the Company",
     companyBioPlaceholder: "An introductory description shown on your public pages...",
+
+    // Private host
+    hostPanel: "Name and logo",
+    hostName: "Family or host name",
+    hostNamePlaceholder: "Example: The Ahmad family",
+    hostNameHint: "Your account name in Nakfik. The host name on the invitation card is written when you create each invitation.",
+    hostLogo: "Logo (optional)",
+    hostLogoHint: "Saved with your account. The invitation card design is chosen when you create each invitation.",
+    hostContact: "Contact details",
+    hostPhone: "Contact mobile",
+    hostEmail: "Contact email",
 
     // Save buttons
     saving: "Saving...",
@@ -187,19 +261,44 @@ export const settingsDict = {
     fullName: "Full Name",
     mobileNumber: "Mobile Number",
     email: "Email",
+    emailHint: "This is your sign-in email. It cannot be changed from this page.",
     shortBio: "Short Bio",
+    profileViewOnly: "You are viewing the organizer's account. Only the account owner can edit the profile.",
 
     // Notifications
+    notificationsNote: "Your choices are saved on this device. They do not change which notifications you receive yet.",
+    notificationsViewOnly: "You are viewing the organizer's account. Notification choices are saved on the owner's device and cannot be changed here.",
+    toastPrefsSaveError: "Could not save the choice on this device",
     emailNotifications: "Email Notifications",
     newRegistration: "New Registration",
     newRegistrationDesc: "When a new attendee registers",
+    newRegistrationPrivate: "New reply to an invitation",
+    newRegistrationDescPrivate: "When a guest confirms or declines",
     eventReminder: "Event Reminder",
     eventReminderDesc: "A reminder 24 hours in advance",
+    eventReminderPrivate: "Occasion reminder",
+    eventReminderDescPrivate: "A reminder 24 hours in advance",
     weeklyReport: "Weekly Report",
     weeklyReportDesc: "A summary of your events' performance",
+    weeklyReportPrivate: "Weekly summary",
+    weeklyReportDescPrivate: "A summary of guest replies to your occasions",
     appNotifications: "App Notifications",
     pushNewRegistrationDesc: "Instant notification for every registration",
+    pushNewRegistrationDescPrivate: "Instant notification for every reply",
     eventUpdates: "Event Updates",
     eventUpdatesDesc: "When the event status changes",
+    eventUpdatesPrivate: "Occasion updates",
+    eventUpdatesDescPrivate: "When the occasion's date or status changes",
+
+    // Validation
+    errNameRequired: "Enter the company name",
+    errNameRequiredPrivate: "Enter the family or host name",
+    errEmailInvalid: "The email address is not valid",
+    errPhoneInvalid: "The mobile number is not valid. Example: 0501234567",
+    errBankNameRequired: "Enter the bank name",
+    errHolderRequired: "Enter the account holder name",
+    errIbanRequired: "Enter the IBAN",
+    errIbanInvalid: "The IBAN starts with SA and has 24 characters",
+    errFullNameRequired: "Enter your name",
   },
 };

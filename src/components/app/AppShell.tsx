@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { Bell, ChevronDown, Home, LogOut, Menu, PanelRightClose, PanelRightOpen, Search, type LucideIcon } from "lucide-react";
+import { Bell, ChevronDown, Home, LogOut, Megaphone, Menu, PanelRightClose, PanelRightOpen, Search, X, type LucideIcon } from "lucide-react";
 import BrandLogo from "@/components/brand/BrandLogo";
 import { Button } from "@/components/ui/button";
 import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { useImpersonation } from "@/contexts/ImpersonationContext";
+import { supabase } from "@/integrations/supabase/client";
 import { cn } from "@/lib/utils";
 
 export interface ShellLink {
@@ -32,12 +33,33 @@ interface AppShellProps {
   userName: string;
   userSubtitle: string;
   notificationsPath?: string;
+  // صفحة الحساب: يفتحها الضغط على اسم المستخدم أسفل القائمة
+  accountPath?: string;
+  // يعرض إعلانات المنصة المنشورة لهذه الفئة أعلى الصفحة
+  announcementsFor?: "organizers" | "attendees";
   onSignOut: () => void;
   children: React.ReactNode;
 }
 
+interface Announcement {
+  id: string;
+  title: string;
+  content: string | null;
+  type: string | null;
+}
+
 const isGroup = (e: ShellEntry): e is ShellGroup => "children" in e;
 const COLLAPSE_KEY = "nakfeek-sidebar-collapsed";
+const DISMISSED_KEY = "nakfeek-announcements-dismissed";
+const DESKTOP = "(min-width: 1024px)";
+
+const readDismissed = (): string[] => {
+  try {
+    return JSON.parse(localStorage.getItem(DISMISSED_KEY) || "[]");
+  } catch {
+    return [];
+  }
+};
 
 const linkBase = "flex h-10 items-center gap-2.5 rounded-xl px-3 text-sm font-medium transition-colors";
 const linkIdle = "text-[#4D4656] hover:bg-secondary/60";
@@ -48,14 +70,74 @@ const CountPill = ({ value }: { value: number }) => (
 );
 
 /** الهيكل المشترك للوحتي المنظم والأدمن: قائمة جانبية بيضاء وشريط علوي وبحث صفحات حقيقي */
-const AppShell = ({ sections, userName, userSubtitle, notificationsPath, onSignOut, children }: AppShellProps) => {
+const AppShell = ({ sections, userName, userSubtitle, notificationsPath, accountPath, announcementsFor, onSignOut, children }: AppShellProps) => {
   const { pathname, search } = useLocation();
   const navigate = useNavigate();
   const { isImpersonating } = useImpersonation();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [collapsed, setCollapsed] = useState(() => localStorage.getItem(COLLAPSE_KEY) === "1");
+  const [collapsedPref, setCollapsed] = useState(() => localStorage.getItem(COLLAPSE_KEY) === "1");
+  const [isDesktop, setIsDesktop] = useState(() => window.matchMedia(DESKTOP).matches);
+  // الطي لسطح المكتب فقط: درج الجوال يعرض الأسماء دائماً
+  const collapsed = collapsedPref && isDesktop;
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
+  const [unread, setUnread] = useState(0);
+  const [announcement, setAnnouncement] = useState<Announcement | null>(null);
+
+  useEffect(() => {
+    const media = window.matchMedia(DESKTOP);
+    const sync = () => setIsDesktop(media.matches);
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, []);
+
+  // عدد الإشعارات غير المقروءة على الجرس، ويتجدد مع كل انتقال بين الصفحات
+  useEffect(() => {
+    if (!notificationsPath) return;
+    let alive = true;
+    supabase
+      .from("in_app_notifications")
+      .select("id", { count: "exact", head: true })
+      .eq("is_read", false)
+      .then(({ count }) => alive && setUnread(count || 0));
+    return () => { alive = false; };
+  }, [notificationsPath, pathname, search]);
+
+  // أحدث إعلان منشور للفئة ضمن مدته، ما لم يُغلقه المستخدم
+  useEffect(() => {
+    if (!announcementsFor) return;
+    let alive = true;
+    supabase
+      .from("announcements")
+      .select("id, title, content, type, target_audience, starts_at, expires_at")
+      .eq("status", "published")
+      .order("created_at", { ascending: false })
+      .limit(10)
+      .then(({ data }) => {
+        if (!alive) return;
+        const now = Date.now();
+        const dismissed = readDismissed();
+        const current = ((data as any[]) || []).find(
+          (a) =>
+            (a.target_audience === "all" || a.target_audience === announcementsFor) &&
+            (!a.starts_at || new Date(a.starts_at).getTime() <= now) &&
+            (!a.expires_at || new Date(a.expires_at).getTime() >= now) &&
+            !dismissed.includes(a.id),
+        );
+        setAnnouncement(current ?? null);
+      });
+    return () => { alive = false; };
+  }, [announcementsFor]);
+
+  const dismissAnnouncement = () => {
+    if (!announcement) return;
+    try {
+      localStorage.setItem(DISMISSED_KEY, JSON.stringify([...readDismissed(), announcement.id].slice(-50)));
+    } catch {
+      // التخزين محجوب: يختفي الإعلان لهذه الجلسة فقط
+    }
+    setAnnouncement(null);
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -75,8 +157,13 @@ const AppShell = ({ sections, userName, userSubtitle, notificationsPath, onSignO
     });
   };
 
-  const active = (l: ShellLink) => (l.isActive ? l.isActive(pathname, search) : pathname === l.path);
   const allLinks = sections.flatMap((s) => s.entries.flatMap((e) => (isGroup(e) ? e.children : [e]))).filter((l) => !l.soon);
+  // الصفحة الفرعية تُبقي عنصر قائمتها مميزاً (مثل صفحة مناسبة تحت «الدعوات الخاصة»):
+  // يفوز أطول مسار يطابق بداية العنوان، والجذر («/dashboard») يطابق نفسه فقط
+  const bestPrefix = allLinks
+    .filter((l) => !l.isActive && !l.path.includes("?") && l.path.split("/").length > 2 && (pathname === l.path || pathname.startsWith(`${l.path}/`)))
+    .sort((a, b) => b.path.length - a.path.length)[0]?.path;
+  const active = (l: ShellLink) => (l.isActive ? l.isActive(pathname, search) : pathname === l.path || l.path === bestPrefix);
 
   const renderLink = (l: ShellLink, nested = false) => {
     if (l.soon) {
@@ -112,10 +199,21 @@ const AppShell = ({ sections, userName, userSubtitle, notificationsPath, onSignO
     const open = openGroups[g.label] ?? childActive;
     const total = g.children.reduce((sum, c) => sum + (c.count ?? 0), 0);
     if (collapsed) {
+      // القائمة المطوية لا تتسع للعناصر الفرعية: الضغط يفتح القائمة والمجموعة معاً
       return (
-        <Link key={g.label} to={g.children[0].path} title={g.label} className={cn(linkBase, "justify-center px-0", childActive ? linkOn : linkIdle)}>
+        <button
+          key={g.label}
+          type="button"
+          title={g.label}
+          aria-label={g.label}
+          onClick={() => {
+            toggleCollapsed();
+            setOpenGroups((s) => ({ ...s, [g.label]: true }));
+          }}
+          className={cn(linkBase, "w-full justify-center px-0", childActive ? linkOn : linkIdle)}
+        >
           <g.icon className="h-[18px] w-[18px] flex-none" />
-        </Link>
+        </button>
       );
     }
     return (
@@ -136,18 +234,21 @@ const AppShell = ({ sections, userName, userSubtitle, notificationsPath, onSignO
       {mobileOpen && <div className="fixed inset-0 z-40 bg-foreground/30 lg:hidden" onClick={() => setMobileOpen(false)} />}
 
       <aside
+        data-drawer-open={mobileOpen || undefined}
         className={cn(
           "fixed bottom-0 start-0 z-50 flex flex-col bg-card shadow-[0_0_0_1px_hsl(var(--border))] transition-all duration-200",
           isImpersonating ? "top-10" : "top-0",
-          collapsed ? "w-[264px] lg:w-20" : "w-[264px]",
+          collapsed ? "w-20" : "w-[264px]",
           mobileOpen ? "translate-x-0" : "translate-x-full lg:translate-x-0",
         )}
       >
-        <div className={cn("flex h-[68px] flex-none items-center justify-between px-5", collapsed && "lg:justify-center lg:px-0")}>
+        <div className={cn("flex h-[68px] flex-none items-center justify-between px-5", collapsed && "justify-center px-0")}>
           <Link to="/" title="العودة إلى الصفحة الرئيسية">
-            {collapsed ? <BrandLogo variant="mark" alt="نكفيك تيكت" className="hidden h-10 w-10 rounded-xl lg:block" /> : null}
-            <BrandLogo variant="wordmark" alt="نكفيك تيكت" className={cn("h-7", collapsed && "lg:hidden")} />
+            {collapsed ? <BrandLogo variant="mark" alt="نكفيك تيكت" className="h-10 w-10 rounded-xl" /> : <BrandLogo variant="wordmark" alt="نكفيك تيكت" className="h-7" />}
           </Link>
+          <Button variant="ghost" size="icon" className="-me-2 text-muted-foreground lg:hidden" aria-label="إغلاق القائمة" onClick={() => setMobileOpen(false)}>
+            <X className="h-5 w-5" />
+          </Button>
         </div>
 
         <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 pb-3">
@@ -161,14 +262,27 @@ const AppShell = ({ sections, userName, userSubtitle, notificationsPath, onSignO
         </nav>
 
         <div className="flex-none border-t border-border p-3">
-          <div className={cn("flex items-center gap-2.5", collapsed && "lg:flex-col")}>
-            <span className="grid h-9 w-9 flex-none place-items-center rounded-full bg-secondary text-sm font-bold text-primary">{userName.trim().charAt(0) || "م"}</span>
-            {!collapsed && (
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-[13px] font-semibold leading-5">{userName}</p>
-                <p className="truncate text-xs leading-[18px] text-muted-foreground">{userSubtitle}</p>
-              </div>
-            )}
+          <div className={cn("flex items-center gap-2.5", collapsed && "flex-col")}>
+            {(() => {
+              const identity = (
+                <>
+                  <span className="grid h-9 w-9 flex-none place-items-center rounded-full bg-secondary text-sm font-bold text-primary">{userName.trim().charAt(0) || "م"}</span>
+                  {!collapsed && (
+                    <span className="min-w-0 flex-1 text-start">
+                      <span className="block truncate text-[13px] font-semibold leading-5">{userName}</span>
+                      <span className="block truncate text-xs leading-[18px] text-muted-foreground">{userSubtitle}</span>
+                    </span>
+                  )}
+                </>
+              );
+              return accountPath ? (
+                <Link to={accountPath} title="إعدادات الحساب" onClick={() => setMobileOpen(false)} className="-m-1 flex min-w-0 flex-1 items-center gap-2.5 rounded-xl p-1 transition-colors hover:bg-secondary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                  {identity}
+                </Link>
+              ) : (
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">{identity}</div>
+              );
+            })()}
             <Button variant="ghost" size="icon" className="h-9 w-9 flex-none text-muted-foreground" title="تسجيل الخروج" aria-label="تسجيل الخروج" onClick={onSignOut}>
               <LogOut className="h-[18px] w-[18px]" />
             </Button>
@@ -201,13 +315,35 @@ const AppShell = ({ sections, userName, userSubtitle, notificationsPath, onSignO
             <Link to="/"><Home className="h-5 w-5 text-muted-foreground" /></Link>
           </Button>
           {notificationsPath && (
-            <Button variant="ghost" size="icon" asChild title="الإشعارات" aria-label="الإشعارات">
-              <Link to={notificationsPath}><Bell className="h-5 w-5 text-muted-foreground" /></Link>
+            <Button variant="ghost" size="icon" asChild title="الإشعارات" aria-label={unread ? `الإشعارات، ${unread} غير مقروءة` : "الإشعارات"} className="relative">
+              <Link to={notificationsPath}>
+                <Bell className="h-5 w-5 text-muted-foreground" />
+                {unread > 0 && (
+                  <span className="absolute end-0.5 top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-[#B42F24] px-1 text-[10px] font-bold leading-none text-white ring-2 ring-background">
+                    {unread > 9 ? "9+" : unread}
+                  </span>
+                )}
+              </Link>
             </Button>
           )}
         </header>
 
-        <main className="mx-auto w-full max-w-[1400px] px-4 pb-10 pt-3 lg:px-8">{children}</main>
+        <main className="mx-auto w-full max-w-[1400px] px-4 pb-10 pt-3 lg:px-8">
+          {/* الإعلان يظهر في الصفحة الرئيسية للوحة فقط، حتى لا يزاحم صفحات العمل */}
+          {announcement && pathname === allLinks[0]?.path && (
+            <div className={cn("mb-5 flex items-start gap-3 rounded-2xl px-4 py-3.5 sm:px-5", announcement.type === "warning" ? "bg-[#FDF3E3] text-[#9A5F12]" : "bg-secondary text-primary")} role="status">
+              <Megaphone className="mt-0.5 h-[18px] w-[18px] flex-none" />
+              <p className="min-w-0 flex-1 text-sm leading-6">
+                <b className="font-bold">{announcement.title}</b>
+                {announcement.content && <span className="ms-1.5 opacity-90">{announcement.content}</span>}
+              </p>
+              <button type="button" onClick={dismissAnnouncement} aria-label="إخفاء الإعلان" className="-m-1 grid h-8 w-8 flex-none place-items-center rounded-lg opacity-70 transition-opacity hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+          {children}
+        </main>
       </div>
 
       <CommandDialog open={searchOpen} onOpenChange={setSearchOpen}>

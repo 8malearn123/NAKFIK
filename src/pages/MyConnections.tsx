@@ -1,12 +1,15 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
-import { useAuth } from "@/contexts/AuthContext";
+import { useEffectiveUser } from "@/hooks/useEffectiveUser";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { formatDate, formatNumber } from "@/lib/format";
+import { whatsappUrl } from "@/lib/phone";
 import EmptyState from "@/components/app/EmptyState";
+import ErrorState from "@/components/app/ErrorState";
 import PageHeader from "@/components/app/PageHeader";
 import StatCard from "@/components/app/StatCard";
+import AttendeeNav from "@/components/attendee/AttendeeNav";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -40,69 +43,99 @@ interface ConnectionRow {
   contact: {
     full_name: string | null;
     avatar_url: string | null;
-    job_title?: string | null;
-    company?: string | null;
-    connect_code?: string | null;
-    whatsapp?: string | null;
-    email_public?: string | null;
+    job_title: string | null;
+    company: string | null;
+    connect_code: string | null;
+    whatsapp: string | null;
+    email_public: string | null;
   };
-  event_title?: string | null;
+  event_title: string | null;
 }
 
+type SortKey = "recent" | "name" | "company";
+
+// أزرار البطاقة: 40px على الجوال
+const ACTION = "h-10 sm:h-9";
+
 export default function MyConnections({ embedded = false }: { embedded?: boolean }) {
-  const { user } = useAuth();
+  const { effectiveUserId } = useEffectiveUser();
   const { t, lang, dir } = useLanguage();
+  // عند «الدخول كحساب» من لوحة الأدمن تُعرض بيانات صاحب الحساب نفسه لا بيانات الأدمن
+  const userId = effectiveUserId ?? undefined;
   // داخل نافذة الملف الشخصي تصبح البطاقات أسطحاً متداخلة، فلا تحتاج ظلاً
   const statCls = embedded ? "rounded-xl bg-muted/50 !shadow-none" : undefined;
   const surfaceCls = embedded ? "rounded-xl bg-muted/50" : "rounded-2xl bg-card shadow-soft";
-  const [loading, setLoading] = useState(true);
+  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [rows, setRows] = useState<ConnectionRow[]>([]);
   const [query, setQuery] = useState("");
   const [eventFilter, setEventFilter] = useState<string>("all");
-  const [sort, setSort] = useState<"recent" | "name" | "company">("recent");
+  const [sort, setSort] = useState<SortKey>("recent");
 
-  useEffect(() => {
-    if (!user) return;
-    (async () => {
-      const { data: conns } = await supabase
-        .from("networking_connections")
-        .select("id, scanned_at, event_id, scanned_id")
-        .eq("scanner_id", user.id)
-        .order("scanned_at", { ascending: false });
+  const load = useCallback(async () => {
+    if (!userId) return;
+    setStatus("loading");
+    const { data: conns, error } = await supabase
+      .from("networking_connections")
+      .select("id, scanned_at, event_id, scanned_id")
+      .eq("scanner_id", userId)
+      .order("scanned_at", { ascending: false });
 
-      if (!conns?.length) {
-        setLoading(false);
-        return;
-      }
+    if (error) {
+      setStatus("error");
+      return;
+    }
+    if (!conns?.length) {
+      setRows([]);
+      setStatus("ready");
+      return;
+    }
 
-      const ids = conns.map((c) => c.scanned_id);
-      const eventIds = conns.map((c) => c.event_id).filter(Boolean) as string[];
+    const ids = [...new Set(conns.map((c) => c.scanned_id))];
+    const eventIds = [...new Set(conns.map((c) => c.event_id).filter((id): id is string => !!id))];
 
-      const [{ data: profiles }, { data: nets }, { data: events }] = await Promise.all([
-        supabase.from("profiles").select("id, full_name, avatar_url").in("id", ids),
-        supabase
-          .from("networking_profiles")
-          .select("user_id, job_title, company, connect_code, whatsapp, email_public")
-          .in("user_id", ids),
-        eventIds.length
-          ? supabase.from("events").select("id, title_ar").in("id", eventIds)
-          : Promise.resolve({ data: [] as any }),
-      ]);
+    const [profiles, nets, events] = await Promise.all([
+      supabase.from("profiles").select("id, full_name, avatar_url").in("id", ids),
+      supabase
+        .from("networking_profiles")
+        .select("user_id, job_title, company, connect_code, whatsapp, email_public")
+        .in("user_id", ids),
+      eventIds.length
+        ? supabase.from("events").select("id, title_ar").in("id", eventIds)
+        : Promise.resolve({ data: [] as { id: string; title_ar: string }[], error: null }),
+    ]);
 
-      const result: ConnectionRow[] = conns.map((c) => {
-        const p = profiles?.find((pp) => pp.id === c.scanned_id);
-        const n = nets?.find((nn) => nn.user_id === c.scanned_id);
-        const e = events?.find((ee: any) => ee.id === c.event_id);
+    // قائمة بلا أسماء ليست قائمة: أي فشل هنا يُعرض كفشل تحميل لا كشبكة فارغة
+    if (profiles.error || nets.error || events.error) {
+      setStatus("error");
+      return;
+    }
+
+    setRows(
+      conns.map((c) => {
+        const p = profiles.data?.find((pp) => pp.id === c.scanned_id);
+        const n = nets.data?.find((nn) => nn.user_id === c.scanned_id);
+        const e = events.data?.find((ee) => ee.id === c.event_id);
         return {
           ...c,
-          contact: { ...(p as any), ...(n as any) },
+          contact: {
+            full_name: p?.full_name ?? null,
+            avatar_url: p?.avatar_url ?? null,
+            job_title: n?.job_title ?? null,
+            company: n?.company ?? null,
+            connect_code: n?.connect_code ?? null,
+            whatsapp: n?.whatsapp ?? null,
+            email_public: n?.email_public ?? null,
+          },
           event_title: e?.title_ar || null,
         };
-      });
-      setRows(result);
-      setLoading(false);
-    })();
-  }, [user]);
+      }),
+    );
+    setStatus("ready");
+  }, [userId]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
 
   const events = useMemo(() => {
     const set = new Map<string, string>();
@@ -157,92 +190,122 @@ export default function MyConnections({ embedded = false }: { embedded?: boolean
     XLSX.writeFile(wb, "my-contacts.xlsx");
   };
 
-  const waLink = (num?: string | null) => {
-    if (!num) return null;
-    const clean = num.replace(/[^\d]/g, "");
-    return `https://wa.me/${clean}`;
-  };
+  const hasRows = status === "ready" && rows.length > 0;
+
+  // بطاقتي بصفحتها ورمزها، ليمسحها من أقابله
+  const showMyCard = (
+    <Button variant="outline" asChild>
+      <Link to="/my/cards">
+        <QrCode className="h-4 w-4" /> {t("pgNetworking.connections.showMyCard")}
+      </Link>
+    </Button>
+  );
 
   const content = (
     <div className="space-y-6">
-      <PageHeader
-        title={t("pgNetworking.connections.title")}
-        description={t("pgNetworking.connections.subtitle")}
-        actions={
-          <>
-            <Button variant="outline" asChild>
-              <Link to="/my/profile/networking">
-                <QrCode className="h-4 w-4" /> {t("pgNetworking.connections.myCard")}
-              </Link>
-            </Button>
+      {embedded ? (
+        // داخل نافذة الملف الشخصي: عنوان بلا PageHeader حتى لا يتغير عنوان تبويب المتصفح، والاختصارات تبقى لغياب شريط الحساب
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="min-w-0">
+            <h2 className="text-2xl font-bold leading-[34px]">{t("pgNetworking.connections.title")}</h2>
+            <p className="mt-0.5 text-sm text-muted-foreground">{t("pgNetworking.connections.subtitle")}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {showMyCard}
             <Button variant="outline" asChild>
               <Link to="/my/notifications">
                 <Bell className="h-4 w-4" /> {t("pgNetworking.connections.notifications")}
               </Link>
             </Button>
-          </>
-        }
-      />
-
-      <div className="grid gap-6 sm:grid-cols-3">
-        <StatCard className={statCls} label={t("pgNetworking.connections.statContacts")} value={formatNumber(rows.length)} icon={Users} />
-        <StatCard className={statCls} label={t("pgNetworking.connections.statEvents")} value={formatNumber(events.length)} icon={CalendarIcon} />
-        <StatCard className={statCls} label={t("pgNetworking.connections.statCompanies")} value={formatNumber(companies)} icon={Building2} />
-      </div>
-
-      {/* Toolbar */}
-      <div className="flex flex-wrap items-center gap-2.5">
-        <div className="relative min-w-[220px] flex-1">
-          <Search className="absolute end-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            placeholder={t("pgNetworking.connections.searchPlaceholder")}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            className="ps-3 pe-9"
-          />
+          </div>
         </div>
-        <Select value={eventFilter} onValueChange={setEventFilter}>
-          <SelectTrigger className="h-10 w-auto min-w-[150px] flex-1 gap-2 font-medium sm:flex-none">
-            <SelectValue placeholder={t("pgNetworking.connections.allEvents")} />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">{t("pgNetworking.connections.allEvents")}</SelectItem>
-            {events.map(([id, name]) => (
-              <SelectItem key={id} value={id}>
-                {name}
-              </SelectItem>
-            ))}
-            <SelectItem value="none">{t("pgNetworking.connections.noEvent")}</SelectItem>
-          </SelectContent>
-        </Select>
-        <Select value={sort} onValueChange={(v: any) => setSort(v)}>
-          <SelectTrigger className="h-10 w-auto min-w-[130px] flex-1 gap-2 font-medium sm:flex-none">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="recent">{t("pgNetworking.connections.sortRecent")}</SelectItem>
-            <SelectItem value="name">{t("pgNetworking.connections.sortName")}</SelectItem>
-            <SelectItem value="company">{t("pgNetworking.connections.sortCompany")}</SelectItem>
-          </SelectContent>
-        </Select>
-        {filtered.length > 0 && (
-          <Button onClick={exportCsv} variant="outline" className="w-full sm:w-auto">
-            <Download className="h-4 w-4" /> {t("pgNetworking.connections.exportExcel")}
-          </Button>
-        )}
-      </div>
+      ) : (
+        <>
+          <AttendeeNav />
+          <PageHeader
+            title={t("pgNetworking.connections.title")}
+            description={t("pgNetworking.connections.subtitle")}
+            // في القائمة الفارغة الزر نفسه هو الإجراء الرئيسي، فلا يتكرر في الترويسة
+            actions={hasRows ? showMyCard : undefined}
+          />
+        </>
+      )}
+
+      {hasRows && (
+        <>
+          <div className="grid gap-6 sm:grid-cols-3">
+            <StatCard className={statCls} label={t("pgNetworking.connections.statContacts")} value={formatNumber(rows.length)} icon={Users} />
+            <StatCard className={statCls} label={t("pgNetworking.connections.statEvents")} value={formatNumber(events.length)} icon={CalendarIcon} />
+            <StatCard className={statCls} label={t("pgNetworking.connections.statCompanies")} value={formatNumber(companies)} icon={Building2} />
+          </div>
+
+          {/* Toolbar */}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative min-w-[220px] flex-1">
+              <Search className="absolute end-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                placeholder={t("pgNetworking.connections.searchPlaceholder")}
+                aria-label={t("pgNetworking.connections.searchPlaceholder")}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                className="ps-3 pe-9"
+              />
+            </div>
+            <Select value={eventFilter} onValueChange={setEventFilter}>
+              <SelectTrigger className="h-10 w-auto min-w-[150px] flex-1 gap-2 font-medium sm:flex-none" aria-label={t("pgNetworking.connections.allEvents")}>
+                <SelectValue placeholder={t("pgNetworking.connections.allEvents")} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{t("pgNetworking.connections.allEvents")}</SelectItem>
+                {events.map(([id, name]) => (
+                  <SelectItem key={id} value={id}>
+                    {name}
+                  </SelectItem>
+                ))}
+                <SelectItem value="none">{t("pgNetworking.connections.noEvent")}</SelectItem>
+              </SelectContent>
+            </Select>
+            <Select value={sort} onValueChange={(v) => setSort(v as SortKey)}>
+              <SelectTrigger className="h-10 w-auto min-w-[130px] flex-1 gap-2 font-medium sm:flex-none" aria-label={t("pgNetworking.connections.sortLabel")}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="recent">{t("pgNetworking.connections.sortRecent")}</SelectItem>
+                <SelectItem value="name">{t("pgNetworking.connections.sortName")}</SelectItem>
+                <SelectItem value="company">{t("pgNetworking.connections.sortCompany")}</SelectItem>
+              </SelectContent>
+            </Select>
+            {filtered.length > 0 && (
+              <Button onClick={exportCsv} variant="outline" className="w-full sm:w-auto">
+                <Download className="h-4 w-4" /> {t("pgNetworking.connections.exportExcel")}
+              </Button>
+            )}
+          </div>
+        </>
+      )}
 
       {/* List */}
-      {loading ? (
+      {status === "loading" ? (
         <div className="grid gap-6 sm:grid-cols-2">
           {[1, 2].map((i) => <div key={i} className="h-48 animate-pulse rounded-2xl bg-card shadow-soft" />)}
+        </div>
+      ) : status === "error" ? (
+        <div className={surfaceCls}>
+          <ErrorState title={t("common.loadErrorTitle")} description={t("common.loadErrorDesc")} onRetry={load} />
         </div>
       ) : rows.length === 0 ? (
         <div className={surfaceCls}>
           <EmptyState
             icon={Users}
             title={t("pgNetworking.connections.emptyState")}
-            action={<Button asChild><Link to="/events">{t("pgNetworking.connections.browseEvents")}</Link></Button>}
+            description={t("pgNetworking.connections.emptyHowTo")}
+            action={
+              <Button asChild>
+                <Link to="/my/cards">
+                  <QrCode className="h-4 w-4" /> {t("pgNetworking.connections.showMyCard")}
+                </Link>
+              </Button>
+            }
           />
         </div>
       ) : filtered.length === 0 ? (
@@ -250,13 +313,13 @@ export default function MyConnections({ embedded = false }: { embedded?: boolean
           <EmptyState
             icon={Search}
             title={t("pgNetworking.connections.noResults")}
-            action={<Button variant="outline" size="sm" onClick={() => { setQuery(""); setEventFilter("all"); }}>{lang === "ar" ? "إعادة تعيين" : "Reset"}</Button>}
+            action={<Button variant="outline" size="sm" className={ACTION} onClick={() => { setQuery(""); setEventFilter("all"); }}>{t("pgNetworking.connections.reset")}</Button>}
           />
         </div>
       ) : (
         <div className="grid gap-6 sm:grid-cols-2">
           {filtered.map((r) => {
-            const wa = waLink(r.contact.whatsapp);
+            const wa = whatsappUrl(r.contact.whatsapp);
             return (
               <article key={r.id} className={`flex flex-col p-5 ${surfaceCls}`}>
                 <div className="flex items-start gap-3">
@@ -298,7 +361,7 @@ export default function MyConnections({ embedded = false }: { embedded?: boolean
                 {(wa || r.contact.email_public || r.contact.connect_code) && (
                   <div className="mt-4 flex flex-wrap gap-2">
                     {wa && (
-                      <Button size="sm" variant="outline" asChild>
+                      <Button size="sm" variant="outline" className={ACTION} asChild>
                         <a href={wa} target="_blank" rel="noreferrer">
                           <MessageCircle className="h-[15px] w-[15px]" />
                           {t("pgNetworking.connections.whatsapp")}
@@ -306,7 +369,7 @@ export default function MyConnections({ embedded = false }: { embedded?: boolean
                       </Button>
                     )}
                     {r.contact.email_public && (
-                      <Button size="sm" variant="outline" asChild>
+                      <Button size="sm" variant="outline" className={ACTION} asChild>
                         <a href={`mailto:${r.contact.email_public}`}>
                           <Mail className="h-[15px] w-[15px]" />
                           {t("pgNetworking.connections.email")}
@@ -314,7 +377,7 @@ export default function MyConnections({ embedded = false }: { embedded?: boolean
                       </Button>
                     )}
                     {r.contact.connect_code && (
-                      <Button size="sm" variant="outline" asChild>
+                      <Button size="sm" variant="outline" className={ACTION} asChild>
                         <Link
                           to={`/connect/${r.contact.connect_code}`}
                           target="_blank"

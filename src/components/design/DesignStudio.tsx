@@ -99,7 +99,7 @@ export default function DesignStudio({
           {/* Templates */}
           <TabsContent value="templates" className="mt-4 space-y-3">
             <p className="text-[13px] leading-5 text-muted-foreground">ابدأ بقالب جاهز ثم خصّصه — كل قالب يطبّق الألوان والخطوط والتخطيط والزخرفة دفعة واحدة.</p>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
               {TEMPLATES.map((t) => {
                 const active = value.template_key === t.key;
                 return (
@@ -361,7 +361,8 @@ export default function DesignStudio({
       </div>
 
       {/* Right: live preview */}
-      <div className="min-w-0 self-start lg:sticky lg:top-4">
+      {/* داخل صفحة لها شريط علوي ثابت تُرفع المسافة بالمتغير --studio-sticky-top */}
+      <div className="min-w-0 self-start lg:sticky lg:top-[var(--studio-sticky-top,1rem)]">
         <p className="mb-2 text-center text-xs text-muted-foreground">معاينة مباشرة</p>
         {previewNode ? previewNode : <DesignPreview
           design={value}

@@ -59,7 +59,8 @@ test.describe("الصفحات المحمية تعيد التوجيه إلى تس
     test(`${name} — ${path}`, async ({ page }) => {
       const errors = collectPageErrors(page);
       await page.goto(path);
-      await page.waitForURL("**/login", { timeout: 20_000 });
+      // صفحة الدخول تحمل وجهة المستخدم الأصلية في ?return= ليعود إليها بعد الدخول
+      await page.waitForURL(/\/login(\?|$)/, { timeout: 20_000 });
       await expectAppBooted(page);
       expect(errors.filter((m) => !isNetworkNoise(m))).toEqual([]);
     });

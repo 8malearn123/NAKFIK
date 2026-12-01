@@ -336,7 +336,7 @@ const Stepper = ({ demo }: Props) => {
           })}
         </ol>
         <div className="mt-auto pt-8">
-          <Link to="/register" className={BTN_SECONDARY}>
+          <Link to="/register?as=host" className={BTN_SECONDARY}>
             {demo.copy.journey.cta}
           </Link>
         </div>
@@ -403,7 +403,7 @@ const HowSection = ({ demo }: Props) => {
                 <StackedStep key={step.title} demo={demo} index={i} />
               ))}
             </ol>
-            <Link to="/register" className={`${BTN_SECONDARY} mt-10 w-full sm:w-auto`}>
+            <Link to="/register?as=host" className={`${BTN_SECONDARY} mt-10 w-full sm:w-auto`}>
               {j.cta}
             </Link>
           </>

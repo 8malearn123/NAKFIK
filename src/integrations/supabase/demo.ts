@@ -10,7 +10,7 @@
 
 export const DEMO_PASSWORD = "Demo@12345";
 const MODE_KEY = "nakfeek-demo-mode";
-const DB_KEY = "nakfeek-demo-db-v8";
+const DB_KEY = "nakfeek-demo-db-v9";
 const REAL_LOGIN_TIMEOUT_MS = 6000;
 
 const ORG_ID = "00000000-0000-4000-a000-000000000001";        // منظم شامل (عام + خاص)
@@ -20,7 +20,7 @@ export const DEMO_USERS = {
   "admin@nakfeek.sa": { id: "00000000-0000-4000-a000-0000000000a1", full_name: "مدير المنصة", account_type: "attendee" },
   "org1@nakfeek.sa": { id: "00000000-0000-4000-a000-0000000000b1", full_name: "منظم شامل تجريبي", account_type: "organizer" },
   "org-public@nakfeek.sa": { id: "00000000-0000-4000-a000-0000000000b2", full_name: "منظم الفعاليات العامة", account_type: "organizer" },
-  "org-private@nakfeek.sa": { id: "00000000-0000-4000-a000-0000000000b3", full_name: "منظم الفعاليات الخاصة", account_type: "organizer" },
+  "org-private@nakfeek.sa": { id: "00000000-0000-4000-a000-0000000000b3", full_name: "نوف العتيبي", account_type: "organizer" },
   "attendee1@nakfeek.sa": { id: "00000000-0000-4000-a000-0000000000c1", full_name: "حاضر تجريبي", account_type: "attendee" },
 } as const;
 type DemoEmail = keyof typeof DEMO_USERS;
@@ -98,7 +98,8 @@ function seed(): DB {
     dress_code: null, theme_color: "#492C5A", accent_color: "#CC8E3D", text_color: "#FFFFFF", font_family: "Cairo",
     body_font: "Cairo", layout_style: "classic", ornament_style: "none", template_key: null, use_custom_template: false,
     custom_template_url: null, cover_image_url: null, background_image_url: null, name_overlay: {},
-    allow_companions: true, max_companions: 2, max_attendees: 200, contact_email: null, contact_phone: null,
+    allow_companions: true, max_companions: 2, max_attendees: null, contact_email: null, contact_phone: null,
+    attachments: [], gift_options: {}, reminder_hours_before: null, design_extras: {},
     contact_whatsapp: null, gift_account_holder: null, gift_bank_name: null, gift_iban: null, gift_notes: null,
     created_at: daysFromNow(-180), updated_at: daysFromNow(-1), ...extra,
   });
@@ -111,7 +112,13 @@ function seed(): DB {
     inv("00000000-0000-4000-c000-000000000006", "ملتقى خريجي الجامعة", -19, { category: "conference", formality: "business", host_name: "جامعة الملك سعود", venue_name: "مركز الملك عبدالعزيز" }),
     inv("00000000-0000-4000-c000-000000000011", "حفل تكريم المتفوقين", 9, { category: "graduation", host_name: "مدارس النخبة", venue_name: "قاعة الملكية" }, ORG_PRIVATE_ID, orgPriv.id),
     inv("00000000-0000-4000-c000-000000000012", "زفاف نوف وتركي", 6, { host_name: "عائلة العتيبي", venue_address: "جدة" }, ORG_PRIVATE_ID, orgPriv.id),
-    inv("00000000-0000-4000-c000-000000000013", "لقاء أهالي الحي", 7, { category: "corporate", host_name: "مؤسسة الأفق", venue_name: "نادي الحي" }, ORG_PRIVATE_ID, orgPriv.id),
+    inv("00000000-0000-4000-c000-000000000013", "لقاء أهالي الحي", 7, { category: "other", formality: "personal", host_name: "لجنة الحي", venue_name: "نادي الحي" }, ORG_PRIVATE_ID, orgPriv.id),
+    // أُضيف مدعووها ولم تُرسل دعواتهم بعد
+    inv("00000000-0000-4000-c000-000000000014", "ملكة ريم وفيصل", 24, { category: "engagement", formality: "personal", host_name: "عائلة الدوسري", venue_name: "دار المها", venue_address: "الرياض", theme_color: "#9B5C8F", accent_color: "#E8C5D0", font_family: "Amiri" }, ORG_PRIVATE_ID, orgPriv.id),
+    // أُنشئت للتو: بلا مدعوين
+    inv("00000000-0000-4000-c000-000000000015", "حفل تخرج نورة", 38, { category: "graduation", formality: "personal", host_name: "عائلة العتيبي", venue_name: null, venue_address: null, theme_color: "#1E3A5F", accent_color: "#C9A84C" }, ORG_PRIVATE_ID, orgPriv.id),
+    // انتهت ولها سجل حضور
+    inv("00000000-0000-4000-c000-000000000016", "عشاء العائلة السنوي", -12, { category: "other", formality: "personal", host_name: "عائلة العتيبي", venue_name: "استراحة النخيل", venue_address: "الرياض" }, ORG_PRIVATE_ID, orgPriv.id),
   ];
   // [مؤكد، معتذر، لم يرد، حضر فعلاً، أُرسلت الروابط]
   const plan: Record<string, [number, number, number, number, boolean]> = {
@@ -123,9 +130,11 @@ function seed(): DB {
     "0011": [62, 4, 24, 0, true],
     "0012": [229, 21, 60, 0, true],
     "0013": [31, 4, 50, 0, true],
+    "0014": [0, 0, 40, 0, false],
+    "0016": [70, 6, 9, 61, true],
   };
   const firstNames = ["أحمد", "نورة", "فهد", "ريم", "سلمان", "هند", "ماجد", "لمى", "عبدالله", "سارة", "تركي", "منيرة", "خالد", "أسماء", "بدر", "جواهر", "محمد", "دانة", "عمر", "شهد"];
-  const lastNames = ["العتيبي", "القحطاني", "الشمري", "الدوسري", "الحربي", "الزهراني", "المطيري", "السبيعي", "الغامدي", "العنزي", "السهلي", "البقمي", "الرشيدي", "الشهري"];
+  const lastNames = ["العتيبي", "القحطاني", "الشمري", "الدوسري", "الحربي", "الزهراني", "المطيري", "السبيعي", "الغامدي", "العنزي", "السهلي", "البقمي", "الرشيدي", "الشهري", "المالكي", "العمري", "اليامي", "الخالدي"];
   const guests = invitations.flatMap((iv, k) => {
     const [c, d, n, attended, sent] = plan[iv.id.slice(-4)] ?? [0, 0, 0, 0, false];
     const total = c + d + n;
@@ -136,10 +145,17 @@ function seed(): DB {
       const added = daysFromNow(-Math.round(178 - spread * 176), 12);
       const replied = status === "pending" ? null : daysFromNow(-Math.round(176 - spread * 174), 18);
       return {
-        id: uuid(), invitation_id: iv.id, guest_name: `${firstNames[i % firstNames.length]} ${lastNames[(i + k) % lastNames.length]}`,
+        // كل اسم أول يمر على كل العائلات قبل أن يتكرر: 360 اسماً فريداً
+        id: uuid(), invitation_id: iv.id, guest_name: `${firstNames[i % firstNames.length]} ${lastNames[(Math.floor(i / firstNames.length) + k) % lastNames.length]}`,
         guest_phone: `05${String(10000000 + k * 7000 + i * 13).slice(0, 8)}`, guest_email: null, guest_tier: i % 40 === 2 ? "vvip" : i % 12 === 0 ? "vip" : "regular",
         rsvp_status: status, companions_count: status === "confirmed" && i % 5 === 0 ? 1 + (i % 2) : 0, token: uuid(),
-        invite_sent_at: sent ? added : null, confirmed_at: replied, checked_in_at: i < attended ? daysFromNow(-19, 20) : null, notes: null, created_at: added, updated_at: added,
+        invite_sent_at: sent ? added : null,
+        // بعض من لم يردّوا فتحوا الدعوة فعلاً
+        opened_at: sent && (status !== "pending" || i % 3 === 0) ? added : null,
+        confirmed_at: replied,
+        // الحضور يتوزع على الساعة الأولى من المناسبة
+        checked_in_at: i < attended ? new Date(new Date(iv.event_date).getTime() + ((i * 7) % 75) * 60000).toISOString() : null,
+        checked_out_at: null, notes: null, created_at: added, updated_at: added,
       };
     });
   });
@@ -188,6 +204,7 @@ function seed(): DB {
   // حضور ملتقى الرياض: أسماء وتذاكر حقيقية حتى تعمل شاشات الحضور والخريطة الحرارية
   const crowd = Array.from({ length: 24 }, (_, i) => ({
     ...profiles[0], id: uuid(), email: `guest${i + 1}@example.com`, account_type: "attendee", created_at: daysFromNow(-(i * 3) - 5),
+    phone: `05${String(52000000 + i * 137)}`,
     full_name: `${firstNames[i % firstNames.length]} ${lastNames[i % lastNames.length]}`,
   }));
   const minutesAgo = (n: number) => new Date(Date.now() - n * 60000).toISOString();
@@ -218,7 +235,7 @@ function seed(): DB {
     organizations: [
       organization(ORG_ID, "منظمة تجريبية شاملة", org.id, "org1@nakfeek.sa", "both"),
       organization(ORG_PUBLIC_ID, "شركة الفعاليات العامة", orgPub.id, "org-public@nakfeek.sa", "public"),
-      organization(ORG_PRIVATE_ID, "مؤسسة المناسبات الخاصة", orgPriv.id, "org-private@nakfeek.sa", "private"),
+      organization(ORG_PRIVATE_ID, "عائلة العتيبي", orgPriv.id, "org-private@nakfeek.sa", "private"),
     ],
     events,
     tickets: [
@@ -244,11 +261,16 @@ function seed(): DB {
       { id: uuid(), full_name: "سلمان الدوسري", email: "salman@example.com", phone: "+966501112222", permissions: ["users.manage", "events.review"], invite_status: "accepted", user_id: null, invited_by: admin.id, created_at: now, updated_at: now },
       { id: uuid(), full_name: "هند الزهراني", email: "hind@example.com", phone: null, permissions: ["finance.view"], invite_status: "pending", user_id: null, invited_by: admin.id, created_at: now, updated_at: now },
     ],
-    in_app_notifications: [org.id, orgPriv.id, att.id].flatMap((userId) => [
-      { id: uuid(), user_id: userId, title: "رد جديد على دعوتك", body: "أكد 12 مدعواً حضورهم اليوم في حفل زفاف خالد وسارة.", is_read: false, link: null, created_at: daysFromNow(0, 9) },
-      { id: uuid(), user_id: userId, title: "تذكير بمناسبة قريبة", body: "يبدأ اجتماع مجلس الإدارة بعد 3 أيام، جهّز تسجيل الحضور.", is_read: false, link: null, created_at: daysFromNow(-1, 15) },
-      { id: uuid(), user_id: userId, title: "تم تجديد اشتراكك", body: "تم تجديد الباقة الاحترافية لمدة سنة.", is_read: true, link: null, created_at: daysFromNow(-6, 11) },
-    ]),
+    in_app_notifications: [
+      { user_id: org.id, title: "ردود جديدة على دعوتك", body: "أكد 12 مدعواً حضورهم اليوم في «حفل زفاف خالد وسارة».", link: "/dashboard/invitations/00000000-0000-4000-c000-000000000001", is_read: false, created_at: daysFromNow(0, 9) },
+      { user_id: org.id, title: "مناسبة قريبة", body: "يبدأ «اجتماع مجلس الإدارة» بعد 3 أيام. جهّز تسجيل الحضور.", link: "/dashboard/invitations/00000000-0000-4000-c000-000000000005", is_read: false, created_at: daysFromNow(-1, 15) },
+      { user_id: org.id, title: "تم تجديد اشتراكك", body: "تم تجديد الباقة الاحترافية لمدة سنة.", link: "/dashboard/subscription", is_read: true, created_at: daysFromNow(-6, 11) },
+      { user_id: orgPriv.id, title: "ردود جديدة على دعوتك", body: "أكد 12 مدعواً حضورهم اليوم في «زفاف نوف وتركي».", link: "/dashboard/invitations/00000000-0000-4000-c000-000000000012", is_read: false, created_at: daysFromNow(0, 9) },
+      { user_id: orgPriv.id, title: "مناسبة قريبة", body: "يبدأ «زفاف نوف وتركي» بعد 6 أيام، وبقي 60 مدعواً لم يردّوا.", link: "/dashboard/invitations/00000000-0000-4000-c000-000000000012?tab=guests", is_read: false, created_at: daysFromNow(-1, 15) },
+      { user_id: orgPriv.id, title: "تم تجديد اشتراكك", body: "تم تجديد الباقة الاحترافية لمدة سنة.", link: "/dashboard/subscription", is_read: true, created_at: daysFromNow(-6, 11) },
+      { user_id: att.id, title: "تم تأكيد تسجيلك", body: "تذكرتك لـ«ملتقى الرياض للابتكار» جاهزة. أبرز الرمز عند الدخول.", link: "/my-tickets", is_read: false, created_at: daysFromNow(0, 9) },
+      { user_id: att.id, title: "تذكير بفعالية قريبة", body: "يبدأ «مهرجان جدة للتقنية» بعد 9 أيام.", link: "/my-tickets", is_read: true, created_at: daysFromNow(-2, 15) },
+    ].map((n) => ({ id: uuid(), ...n })),
     announcements: [
       { id: uuid(), title: "تحديث جديد في تقارير الدعوات", content: "أضفنا تصدير التقارير بصيغة Excel وفلاتر التصنيف.", type: "info", status: "published", target_audience: "organizers", starts_at: daysFromNow(-4), expires_at: daysFromNow(10), created_by: admin.id, created_at: daysFromNow(-4), updated_at: now },
       { id: uuid(), title: "صيانة مجدولة ليلة الجمعة", content: "قد تتوقف بعض الخدمات لمدة 30 دقيقة بعد منتصف الليل.", type: "warning", status: "draft", target_audience: "all", starts_at: daysFromNow(6), expires_at: daysFromNow(7), created_by: admin.id, created_at: daysFromNow(-1), updated_at: now },
@@ -265,7 +287,7 @@ function seed(): DB {
     ],
     service_bookings: [
       { id: uuid(), service_id: featuredId(0), customer_id: org.id, customer_name: "سارة الأحمد", customer_phone: "0501234567", customer_email: "org1@nakfeek.sa", city: "الرياض", event_date: daysFromNow(14), attendees_count: 300, notes: "حفل تخرج في قاعة الملكية", status: "new", admin_notes: null, created_at: daysFromNow(-2), updated_at: now },
-      { id: uuid(), service_id: featuredId(2), customer_id: orgPriv.id, customer_name: "منظم الفعاليات الخاصة", customer_phone: "0559876543", customer_email: "org-private@nakfeek.sa", city: "جدة", event_date: daysFromNow(6), attendees_count: 310, notes: null, status: "confirmed", admin_notes: null, created_at: daysFromNow(-9), updated_at: now },
+      { id: uuid(), service_id: featuredId(2), customer_id: orgPriv.id, customer_name: "نوف العتيبي", customer_phone: "0559876543", customer_email: "org-private@nakfeek.sa", city: "جدة", event_date: daysFromNow(6), attendees_count: 310, notes: null, status: "confirmed", admin_notes: null, created_at: daysFromNow(-9), updated_at: now },
     ],
     checkpoints: [["البوابة الرئيسية", "entry", 20], ["بوابة كبار الضيوف", "entry", 6], ["القاعة الكبرى", "session", 16]].map(([name_ar, checkpoint_type, capacity], i) => ({ id: checkpointId(i + 1), event_id: events[0].id, name_ar, checkpoint_type, capacity, color: ["492C5A", "CC8E3D", "006962"][i], display_order: i, is_active: true, created_at: now, updated_at: now })),
     scan_events: scans,
@@ -416,6 +438,32 @@ function matchLogic(row: Row, kind: "or" | "and", inner: string): boolean {
 
 const RESERVED = new Set(["select", "order", "limit", "offset", "on_conflict", "columns"]);
 
+// حذف الأب يحذف توابعه في قاعدة البيانات الحقيقية؛ بدون محاكاته تبقى أرقام اللوحات تعدّ مدعوي مناسبة محذوفة
+const DELETE_CASCADE: Record<string, [string, string][]> = {
+  private_invitations: [
+    ["private_invitation_guests", "invitation_id"], ["invitation_days", "invitation_id"], ["invitation_gates", "invitation_id"],
+    ["invitation_guest_scans", "invitation_id"], ["invitation_schedule_changes", "invitation_id"], ["invitation_reminders", "invitation_id"],
+  ],
+  guest_lists: [["guest_list_contacts", "list_id"]],
+};
+
+// قيم تضعها قاعدة البيانات الحقيقية تلقائياً عند الإدراج (DEFAULT)، فنحاكيها حتى
+// يحصل المدعو المضاف يدوياً على رمز دعوة وحالة، مثل المدعو القادم من البيانات الأولية
+const INSERT_DEFAULTS: Record<string, () => Row> = {
+  private_invitation_guests: () => ({
+    token: uuid(), rsvp_status: "pending", companions_count: 0, guest_tier: "regular", guest_email: null, guest_phone: null,
+    invite_sent_at: null, opened_at: null, confirmed_at: null, checked_in_at: null, checked_out_at: null, notes: null,
+  }),
+  private_invitations: () => ({ status: "draft", scope: "private", allow_companions: false, max_companions: 0 }),
+  guest_list_contacts: () => ({ guest_phone: null, guest_email: null, notes: null, tags: null }),
+  networking_profiles: () => ({ connect_code: uuid().replace(/-/g, "").slice(0, 12), networking_enabled: true }),
+  event_guests: () => ({
+    rsvp_token: uuid(), rsvp_status: "not_sent", guest_email: null, ticket_id: null, extra_data: {}, parent_guest_id: null,
+    companions_allowed: 0, companions_used: 0, invite_sent_at: null, invite_sent_channels: [], invite_send_status: "pending",
+    whatsapp_opened_at: null, confirmed_at: null, import_batch_id: null,
+  }),
+};
+
 function filterRows(rows: Row[], params: URLSearchParams): Row[] {
   return rows.filter((row) => {
     for (const [k, v] of params.entries()) {
@@ -437,6 +485,9 @@ const singular = (t: string) => t.replace(/ies$/, "y").replace(/s$/, "");
 const CHILD_FK: Record<string, string> = { guest_list_contacts: "list_id", private_invitation_guests: "invitation_id" };
 // وجداول يشير إليها عمود لا يطابق اسمها
 const PARENT_FK: Record<string, string> = { featured_services: "service_id" };
+// التضمين باسم عمود الربط (events:event_id(...)): جدول العمود حين لا يكون جمع اسمه
+const FK_COLUMN_TABLE: Record<string, string> = { invitation_id: "private_invitations", list_id: "guest_lists", service_id: "featured_services" };
+const plural = (t: string) => (t.endsWith("y") ? `${t.slice(0, -1)}ies` : `${t}s`);
 
 function parseSelect(sel: string) {
   const items = splitTop(sel.replace(/\s+/g, ""));
@@ -455,6 +506,13 @@ function embed(rows: Row[], parentTable: string, sel: string | null): Row[] {
   return rows.map((row) => {
     const out: Row = { ...row };
     for (const rel of rels) {
+      // صيغة PostgREST الثانية: alias:fk_column(...) كما في events:event_id(title_ar, …)
+      if (!db[rel.table] && rel.table.endsWith("_id") && row[rel.table] !== undefined) {
+        const parent = FK_COLUMN_TABLE[rel.table] ?? plural(rel.table.slice(0, -3));
+        const found = (db[parent] ?? []).find((t) => t.id === row[rel.table]) ?? null;
+        out[rel.alias] = found ? embed([found], parent, rel.inner)[0] : null;
+        continue;
+      }
       const target = db[rel.table] ?? [];
       const fk = PARENT_FK[rel.table] ?? `${singular(rel.table)}_id`;
       const aliasFk = `${rel.alias}_id`;
@@ -529,7 +587,7 @@ function handleRest(method: string, url: URL, headers: Headers, body: string | n
         if (!prefer.includes("ignore-duplicates")) Object.assign(existing, item, { updated_at: now });
         written.push(existing);
       } else {
-        const row: Row = { id: uuid(), created_at: now, updated_at: now, ...item };
+        const row: Row = { id: uuid(), created_at: now, updated_at: now, ...(INSERT_DEFAULTS[name]?.() ?? {}), ...item };
         rows.push(row);
         written.push(row);
       }
@@ -546,7 +604,12 @@ function handleRest(method: string, url: URL, headers: Headers, body: string | n
   }
   if (method === "DELETE") {
     const hits = filterRows(visible, params);
-    loadDB()[name] = rows.filter((r) => !hits.includes(r));
+    const db = loadDB();
+    db[name] = rows.filter((r) => !hits.includes(r));
+    const gone = new Set(hits.map((r) => r.id));
+    for (const [child, fk] of DELETE_CASCADE[name] ?? []) {
+      if (db[child]) db[child] = db[child].filter((r) => !gone.has(r[fk]));
+    }
     saveDB();
     return returnRep ? respond(hits) : new Response(null, { status: 204 });
   }
@@ -595,9 +658,85 @@ function handleRpc(fn: string, body: string | null): Response {
       saveDB();
       return json(fresh.length);
     }
+    case "mark_invitation_opened": {
+      const g = db.private_invitation_guests.find((x) => x.token === args._token);
+      if (g && !g.opened_at) { g.opened_at = new Date().toISOString(); saveDB(); }
+      return json(null);
+    }
+    case "get_connect_card": {
+      const card = (db.networking_profiles ?? []).find((n) => n.connect_code === args._code && n.networking_enabled !== false);
+      if (!card) return json([]);
+      const p = db.profiles.find((x) => x.id === card.user_id) ?? {};
+      return json([{
+        ...card, full_name: p.full_name ?? null, avatar_url: p.avatar_url ?? null,
+        job_title: card.job_title ?? p.job_title ?? null, company: card.company ?? p.company ?? null, bio: card.bio ?? p.bio ?? null,
+        whatsapp: card.whatsapp ?? p.phone ?? null, email_public: card.email_public ?? p.email ?? null,
+      }]);
+    }
+    case "cancel_event":
+    case "reschedule_event": {
+      const ev = db.events.find((e) => e.id === args.p_event_id);
+      if (!ev) return json({ message: "EVENT_NOT_FOUND" }, 400);
+      const now = new Date().toISOString();
+      const registrants = db.registrations.filter((r) => r.event_id === ev.id && r.status !== "cancelled");
+      const reason = String(args.p_reason ?? "").trim();
+      const old = ev.start_date;
+      if (fn === "cancel_event") {
+        Object.assign(ev, { status: "cancelled", updated_at: now });
+      } else {
+        if (!args.p_new_start) return json({ message: "NEW_DATE_REQUIRED" }, 400);
+        const shift = new Date(String(args.p_new_start)).getTime() - new Date(String(old)).getTime();
+        Object.assign(ev, {
+          start_date: args.p_new_start,
+          end_date: ev.end_date ? new Date(new Date(String(ev.end_date)).getTime() + shift).toISOString() : ev.end_date,
+          status: ev.status === "cancelled" ? "published" : ev.status,
+          updated_at: now,
+        });
+      }
+      const title = fn === "cancel_event" ? "تم إلغاء الفعالية" : "تغيّر موعد الفعالية";
+      const body = fn === "cancel_event"
+        ? `نعتذر، أُلغيت «${ev.title_ar}»${reason ? `. السبب: ${reason}` : ""}.`
+        : `تغيّر موعد «${ev.title_ar}»${reason ? `. السبب: ${reason}` : ""}. راجع تذكرتك لمعرفة الموعد الجديد.`;
+      (db.in_app_notifications ??= []).push(...registrants.map((r) => ({ id: uuid(), user_id: r.attendee_id, title, body, link: "/my-tickets", is_read: false, created_at: now })));
+      (db.event_schedule_changes ??= []).push({
+        id: uuid(), event_id: ev.id, action: fn === "cancel_event" ? "cancelled" : "rescheduled", reason: reason || null,
+        old_start_date: old, new_start_date: fn === "cancel_event" ? null : args.p_new_start, notified_count: registrants.length, created_at: now,
+      });
+      saveDB();
+      return json(registrants.length);
+    }
     default:
       return json(null);
   }
+}
+
+/* --- دوال الحافة: ما تعتمد الواجهة على نتيجته يُحاكى، والباقي يرد بنجاح عام --- */
+
+function handleFunction(name: string, body: string | null): Response {
+  let args: Row = {};
+  try { args = body ? JSON.parse(body) : {}; } catch { /* جسم غير JSON */ }
+  if (name === "confirm-rsvp") {
+    // يطابق supabase/functions/confirm-rsvp: تأكيد مدعو الفعالية برمزه وإشعار المنظّم
+    const db = loadDB();
+    const guest = (db.event_guests ?? []).find((g) => g.rsvp_token === args.token);
+    if (!guest) return json({ error: "invalid_token" }, 404);
+    const event = (db.events ?? []).find((e) => e.id === guest.event_id) ?? null;
+    if (event?.status === "cancelled") return json({ error: "event_cancelled", guest, event }, 400);
+    if (event && new Date(String(event.start_date)) < new Date()) return json({ error: "event_passed", guest, event }, 400);
+    if (guest.rsvp_status === "confirmed") return json({ status: "already_confirmed", guest, event });
+    const now = new Date().toISOString();
+    Object.assign(guest, { rsvp_status: "confirmed", confirmed_at: now, updated_at: now });
+    const ownerId = (db.organizations ?? []).find((o) => o.id === event?.organization_id)?.owner_id;
+    if (ownerId) {
+      (db.in_app_notifications ??= []).push({
+        id: uuid(), user_id: ownerId, title: "تأكيد حضور جديد", body: `${guest.guest_name} أكد حضوره للفعالية`,
+        link: "/dashboard/events", is_read: false, created_at: now,
+      });
+    }
+    saveDB();
+    return json({ status: "confirmed", guest, event });
+  }
+  return json({ success: true, demo: true });
 }
 
 /* ======================= نقطة الدخول ======================= */
@@ -629,7 +768,7 @@ function handleDemo(method: string, url: URL, headers: Headers, body: string | n
     if (method === "GET") return json([]);
     return json({ Key: p.replace(/^.*\/object\//, ""), Id: uuid() });
   }
-  if (p.includes("/functions/v1/")) return json({ success: true, demo: true });
+  if (p.includes("/functions/v1/")) return handleFunction(p.replace(/^.*\/functions\/v1\//, "").replace(/\/$/, ""), body);
   return json({});
 }
 

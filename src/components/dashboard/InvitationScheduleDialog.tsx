@@ -31,7 +31,8 @@ interface Props {
   onDone: (patch: Record<string, unknown>) => void;
 }
 
-const SQL_HINT = "شغّل ملف nakfik_invitation_schedule.sql في Supabase لتفعيل الميزة كاملة";
+// قاعدة بيانات لم تُضف لها أعمدة السبب والموعد السابق بعد: تُحفظ الحالة والموعد فقط، والتنبيه للمطور لا للمستخدم
+const warnMissingColumns = () => console.warn("[nakfeek] invitation schedule columns are missing; saved the basic change only");
 
 const fmt = (d: string | null) => (d ? formatDateTime(d) : "—");
 
@@ -82,7 +83,7 @@ const InvitationScheduleDialog = ({ inv, onOpenChange, onDone }: Props) => {
   };
 
   const doCancel = async () => {
-    if (!confirm(`تأكيد إلغاء "${inv.title}"؟ سيظهر الاعتذار لكل مدعو يفتح رابط دعوته.`)) return;
+    // الزر الأحمر داخل النافذة مع التنبيه فوقه هو خطوة التأكيد، فلا نافذة تأكيد ثانية
     setBusy(true);
     // مع سبب الإلغاء — ولو العمود غير موجود بعد نحدّث الحالة فقط مع تنبيه
     let { error } = await supabase
@@ -95,7 +96,7 @@ const InvitationScheduleDialog = ({ inv, onOpenChange, onDone }: Props) => {
         .update({ status: "cancelled" } as any)
         .eq("id", inv.id);
       error = retry.error;
-      if (!error) toast.warning(SQL_HINT);
+      if (!error) warnMissingColumns();
     }
     if (!error) await writeLog("cancelled", null);
     setBusy(false);
@@ -103,7 +104,7 @@ const InvitationScheduleDialog = ({ inv, onOpenChange, onDone }: Props) => {
       toast.error("تعذّر إلغاء الدعوة");
       return;
     }
-    toast.success("تم إلغاء المناسبة — سيشاهد المدعوون الاعتذار عند فتح دعواتهم");
+    toast.success("أُلغيت المناسبة، ويرى المدعوون الاعتذار عند فتح دعواتهم");
     onDone({ status: "cancelled", cancel_reason: reason.trim() || null });
     setShareText(
       `نعتذر منكم 🙏\nتم إلغاء "${inv.title}" التي كانت مقررة بتاريخ ${fmt(inv.event_date)}.` +
@@ -118,7 +119,16 @@ const InvitationScheduleDialog = ({ inv, onOpenChange, onDone }: Props) => {
       toast.error("حدد الموعد الجديد أولاً");
       return;
     }
-    const iso = new Date(newDate).toISOString();
+    const picked = new Date(newDate);
+    if (picked.getTime() <= Date.now()) {
+      toast.error("اختر موعداً في المستقبل");
+      return;
+    }
+    if (Math.abs(picked.getTime() - new Date(inv.event_date).getTime()) < 60000) {
+      toast.error("الموعد الجديد هو نفسه الموعد الحالي");
+      return;
+    }
+    const iso = picked.toISOString();
     setBusy(true);
     const fullPatch = {
       event_date: iso,
@@ -137,7 +147,7 @@ const InvitationScheduleDialog = ({ inv, onOpenChange, onDone }: Props) => {
         .update({ event_date: iso } as any)
         .eq("id", inv.id);
       error = retry.error;
-      if (!error) toast.warning(SQL_HINT);
+      if (!error) warnMissingColumns();
     }
     if (!error) {
       await writeLog("rescheduled", iso);
@@ -154,7 +164,7 @@ const InvitationScheduleDialog = ({ inv, onOpenChange, onDone }: Props) => {
       toast.error("تعذّر تحديث الموعد");
       return;
     }
-    toast.success("تم تحديث الموعد — وأُعيد فتح تأكيد الحضور لجميع المدعوين للموعد الجديد");
+    toast.success("تغيّر الموعد، وفُتح تأكيد الحضور من جديد لكل المدعوين");
     onDone(fullPatch);
     setShareText(
       `تنبيه بتغيير الموعد 📅\nتم تأجيل "${inv.title}" إلى موعد جديد: ${fmt(iso)}.` +
@@ -168,7 +178,7 @@ const InvitationScheduleDialog = ({ inv, onOpenChange, onDone }: Props) => {
     <Dialog open={!!inv} onOpenChange={onOpenChange}>
       <DialogContent dir="rtl" className="flex max-h-[90dvh] w-[calc(100%-1.5rem)] max-w-lg flex-col gap-0 overflow-hidden rounded-2xl p-0 outline-none">
         <DialogHeader className="px-6 pb-4 pe-12 pt-6 text-start">
-          <DialogTitle>إلغاء / إعادة جدولة — {inv.title}</DialogTitle>
+          <DialogTitle>{inv.status === "cancelled" ? "إعادة جدولة المناسبة" : "تأجيل أو إلغاء المناسبة"}</DialogTitle>
           <DialogDescription>
             الموعد الحالي: <span className="font-semibold text-foreground">{fmt(inv.event_date)}</span>
           </DialogDescription>
@@ -179,7 +189,7 @@ const InvitationScheduleDialog = ({ inv, onOpenChange, onDone }: Props) => {
             <>
               <div className="flex items-start gap-2 rounded-xl bg-[#E8F5EE] p-3 text-[13px] leading-5 text-[#0E7A4F]">
                 <CheckCircle2 className="mt-0.5 h-4 w-4 flex-none" />
-                تمت العملية. صفحة كل مدعو تعرض التحديث تلقائياً — وهذا نص جاهز ترسله للمدعوين عبر واتساب:
+                تم. صفحة كل مدعو تعرض التحديث تلقائياً. هذا نص جاهز تنسخه لمجموعة واتساب، وتقدر أيضاً إبلاغ كل مدعو برسالة من صفحة المناسبة.
               </div>
               <Textarea value={shareText} onChange={(e) => setShareText(e.target.value)} rows={6} />
             </>
@@ -202,7 +212,7 @@ const InvitationScheduleDialog = ({ inv, onOpenChange, onDone }: Props) => {
                 className="rounded-xl bg-muted/50 p-4 text-start transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
               >
                 <span className="grid h-9 w-9 place-items-center rounded-[10px] bg-secondary text-primary"><CalendarClock className="h-[17px] w-[17px]" /></span>
-                <span className="mt-3 block text-sm font-bold leading-[22px]">إعادة جدولة</span>
+                <span className="mt-3 block text-sm font-bold leading-[22px]">تغيير الموعد</span>
                 <span className="mt-0.5 block text-xs leading-[18px] text-muted-foreground">
                   موعد جديد يظهر تلقائياً في كل الدعوات مع تنبيه واضح بالتغيير
                 </span>
@@ -211,10 +221,10 @@ const InvitationScheduleDialog = ({ inv, onOpenChange, onDone }: Props) => {
           ) : mode === "cancel" ? (
             <>
               <div className="rounded-xl bg-[#FBECEA] p-3 text-[13px] leading-5 text-[#B42F24]">
-                ستتحول المناسبة إلى "ملغاة"، وكل مدعو يفتح رابط دعوته سيشاهد رسالة الاعتذار بدلاً من أزرار تأكيد الحضور.
+                تصبح المناسبة «ملغاة»، وكل مدعو يفتح رابط دعوته يرى رسالة الاعتذار بدل زرَّي التأكيد والاعتذار.
               </div>
               <div className="space-y-1.5">
-                <Label>سبب الإلغاء (يظهر للمدعوين — اختياري)</Label>
+                <Label>سبب الإلغاء (اختياري، يظهر للمدعوين)</Label>
                 <Textarea
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
@@ -226,11 +236,11 @@ const InvitationScheduleDialog = ({ inv, onOpenChange, onDone }: Props) => {
           ) : (
             <>
               <div className="space-y-1.5">
-                <Label>الموعد الجديد (التاريخ والوقت) *</Label>
+                <Label>الموعد الجديد</Label>
                 <Input type="datetime-local" className="block" value={newDate} onChange={(e) => setNewDate(e.target.value)} dir="ltr" />
               </div>
               <div className="space-y-1.5">
-                <Label>سبب التأجيل (يظهر للمدعوين — اختياري)</Label>
+                <Label>سبب التأجيل (اختياري، يظهر للمدعوين)</Label>
                 <Textarea
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
@@ -239,8 +249,8 @@ const InvitationScheduleDialog = ({ inv, onOpenChange, onDone }: Props) => {
                 />
               </div>
               <div className="rounded-xl bg-muted/50 p-3 text-[13px] leading-5 text-muted-foreground">
-                ستعرض كل الدعوات الموعد الجديد تلقائياً مع تنبيه واضح "تم تغيير الموعد" — وروابط المدعوين تبقى كما هي.
-                كما يُعاد فتح خيارَي <b className="font-semibold text-foreground">التأكيد والاعتذار</b> لجميع من ردّ سابقاً ليؤكدوا حضورهم على الموعد الجديد.
+                تعرض كل الدعوات الموعد الجديد مع تنبيه «تم تغيير الموعد»، وروابط المدعوين تبقى كما هي.
+                ويُفتح <b className="font-semibold text-foreground">تأكيد الحضور من جديد</b> لكل من ردّ سابقاً، ليؤكدوا على الموعد الجديد.
               </div>
             </>
           )}
@@ -277,7 +287,7 @@ const InvitationScheduleDialog = ({ inv, onOpenChange, onDone }: Props) => {
               className="flex-1 sm:flex-none"
               onClick={() => {
                 navigator.clipboard.writeText(shareText);
-                toast.success("تم نسخ النص — ألصقه في واتساب");
+                toast.success("نُسخ النص، ألصقه في واتساب");
               }}
             >
               <Copy className="h-4 w-4" /> نسخ النص

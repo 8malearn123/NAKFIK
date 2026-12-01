@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { formatDate } from "@/lib/format";
 import { Link, useParams } from "react-router-dom";
 import { motion } from "framer-motion";
 import { supabase } from "@/integrations/supabase/client";
@@ -157,7 +158,7 @@ const OrganizerProfile = () => {
                     <EventCard key={event.id} event={{
                       id: event.id,
                       title: event.title_ar,
-                      date: new Date(event.start_date).toLocaleDateString("ar-SA", { year: "numeric", month: "long", day: "numeric" }),
+                      date: formatDate(event.start_date),
                       location: event.is_online ? "أونلاين" : (event.venue_name || "غير محدد"),
                       category: event.category,
                       price: event.is_free ? "مجاني" : "مدفوع",

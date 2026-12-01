@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo } from "react";
 import DashboardLayout from "@/components/dashboard/DashboardLayout";
 import { usePlanScope } from "@/hooks/usePlanScope";
-import { useAuth } from "@/contexts/AuthContext";
+import { useEffectiveUser } from "@/hooks/useEffectiveUser";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -122,7 +122,7 @@ const SALES_PERIODS: { key: SalesPeriod; label: string }[] = [
 ];
 
 const Reports = () => {
-  const { organization } = useAuth();
+  const { effectiveOrganization: organization } = useEffectiveUser();
   const { canPublic } = usePlanScope();
   const [events, setEvents] = useState<EventRow[]>([]);
   const [regs, setRegs] = useState<RegistrationRow[]>([]);

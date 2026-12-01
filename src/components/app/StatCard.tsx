@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { TrendingDown, TrendingUp, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -12,14 +13,24 @@ interface StatCardProps {
   // الانخفاض قد يكون جيداً، مثل عدد المعتذرين
   deltaGood?: boolean;
   note?: string;
+  // بطاقة تفتح قائمتها عند الضغط
+  to?: string;
   className?: string;
 }
 
-const StatCard = ({ label, value, unit, icon: Icon, delta, deltaDown, deltaGood, note, className }: StatCardProps) => {
+const StatCard = ({ label, value, unit, icon: Icon, delta, deltaDown, deltaGood, note, to, className }: StatCardProps) => {
   const good = deltaGood ?? !deltaDown;
   const Trend = deltaDown ? TrendingDown : TrendingUp;
+  const Root = to ? Link : "div";
   return (
-    <div className={cn("flex min-w-0 flex-col gap-2.5 rounded-2xl bg-card p-4 shadow-soft sm:px-6 sm:py-[22px]", className)}>
+    <Root
+      {...((to ? { to } : {}) as any)}
+      className={cn(
+        "flex min-w-0 flex-col gap-2.5 rounded-2xl bg-card p-4 shadow-soft sm:px-6 sm:py-[22px]",
+        to && "transition-shadow hover:shadow-soft-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        className,
+      )}
+    >
       <div className="flex items-center justify-between gap-2 text-sm font-medium text-muted-foreground">
         <span className="leading-5 sm:truncate">{label}</span>
         {Icon && (
@@ -48,7 +59,7 @@ const StatCard = ({ label, value, unit, icon: Icon, delta, deltaDown, deltaGood,
           {note && <span className="sm:truncate">{note}</span>}
         </div>
       )}
-    </div>
+    </Root>
   );
 };
 

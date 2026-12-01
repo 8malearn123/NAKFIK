@@ -5,6 +5,8 @@ export interface ActionSourceEvent {
   title_ar: string;
   status: string;
   start_date: string;
+  // عامة أو خاصة، وتحدد الصفحة التي يُجهَّز منها الحضور
+  type?: string | null;
   max_attendees?: number | null;
   current_attendees_count?: number | null;
 }
@@ -15,11 +17,25 @@ export interface ActionItem {
   type: ActionType;
   eventId: string;
   eventTitle: string;
+  eventType: "public" | "private";
   detail?: string;
 }
 
 const SOON_DAYS = 7;
 const ALMOST_FULL_RATIO = 0.8;
+
+// فرق الأيام بالتقويم لا بالساعات: فعالية مساء اليوم "اليوم" لا "غداً"، وفعالية الأمس لا تُحسب
+const calendarDaysUntil = (target: Date, now: Date) => {
+  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  return Math.round((startOfDay(target) - startOfDay(now)) / 86_400_000);
+};
+
+const soonLabel = (daysLeft: number) => {
+  if (daysLeft === 0) return "اليوم";
+  if (daysLeft === 1) return "غداً";
+  if (daysLeft === 2) return "خلال يومين";
+  return `خلال ${daysLeft} أيام`;
+};
 
 export const deriveActionItems = (
   events: ActionSourceEvent[],
@@ -28,39 +44,34 @@ export const deriveActionItems = (
   const items: ActionItem[] = [];
 
   for (const e of events) {
+    const base = {
+      eventId: e.id,
+      eventTitle: e.title_ar,
+      eventType: e.type === "private" ? ("private" as const) : ("public" as const),
+    };
+
     if (e.status === "pending_review") {
-      items.push({ type: "pendingReview", eventId: e.id, eventTitle: e.title_ar });
+      items.push({ ...base, type: "pendingReview" });
       continue;
     }
     if (e.status === "draft") {
-      items.push({ type: "draft", eventId: e.id, eventTitle: e.title_ar });
+      items.push({ ...base, type: "draft" });
       continue;
     }
     if (e.status !== "published" && e.status !== "approved") continue;
 
-    const start = new Date(e.start_date);
-    const daysLeft = Math.ceil((start.getTime() - now.getTime()) / 86_400_000);
+    const daysLeft = calendarDaysUntil(new Date(e.start_date), now);
 
     const max = e.max_attendees ?? null;
     const count = e.current_attendees_count ?? 0;
     if (max && count >= max) {
-      items.push({ type: "soldOut", eventId: e.id, eventTitle: e.title_ar });
+      items.push({ ...base, type: "soldOut" });
     } else if (max && count / max >= ALMOST_FULL_RATIO) {
-      items.push({
-        type: "almostFull",
-        eventId: e.id,
-        eventTitle: e.title_ar,
-        detail: `${Math.round((count / max) * 100)}%`,
-      });
+      items.push({ ...base, type: "almostFull", detail: `${Math.round((count / max) * 100)}%` });
     }
 
     if (daysLeft >= 0 && daysLeft <= SOON_DAYS) {
-      items.push({
-        type: "startingSoon",
-        eventId: e.id,
-        eventTitle: e.title_ar,
-        detail: daysLeft === 0 ? "اليوم" : daysLeft === 1 ? "غداً" : `خلال ${daysLeft} أيام`,
-      });
+      items.push({ ...base, type: "startingSoon", detail: soonLabel(daysLeft) });
     }
   }
 
@@ -73,4 +84,22 @@ export const deriveActionItems = (
     startingSoon: 4,
   };
   return items.sort((a, b) => priority[a.type] - priority[b.type]).slice(0, 6);
+};
+
+/** الصفحة التي يُنجَز فيها الإجراء فعلاً، لا مجرد صفحة الفعالية */
+export const actionItemLink = (item: ActionItem): string => {
+  const base = `/dashboard/events/${item.eventId}`;
+  switch (item.type) {
+    case "pendingReview":
+      return "/dashboard/events?status=pending_review";
+    case "draft":
+      return `${base}/edit`;
+    case "startingSoon":
+      // الفعالية العامة تُتابَع من قائمة الحضور، والخاصة من قائمة المدعوين
+      return item.eventType === "private" ? `${base}/guests` : `${base}/attendance`;
+    case "almostFull":
+    case "soldOut":
+      // السعة والتذاكر في قسم التذاكر من صفحة التعديل
+      return `${base}/edit#tickets`;
+  }
 };
